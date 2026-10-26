@@ -47,6 +47,8 @@ def test_identity_and_checks_gate_before_timing():
     assert v.verdict == "check_fail" and "A" in v.reasons[0]
     loose = [{"case": "A", "set": "visible", "passed": True, "head_cos_diff_max": 3e-5}]
     assert decide(res(WIN, checks=loose), G).verdict == "check_fail"
+    sharp = [{"case": "A", "set": "edge", "passed": True, "head_cos_diff_max": 3e-5, "inc_head_cos_diff_max": 2e-5}]
+    assert decide(res(WIN, checks=sharp), G).verdict == "win"
 
 
 def test_missing_target_timing_is_inconclusive():

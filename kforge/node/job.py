@@ -24,7 +24,7 @@ RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
 def evaluator_files(root: Path, op: str) -> list:
     root = Path(root)
     files = sorted(p for p in (root / "kforge" / "node").rglob("*.py") if "__pycache__" not in p.parts)
-    files += [p for p in (root / "ops" / op / "node_eval.py", root / "ops" / op / "binding.cpp") if p.exists()]
+    files += sorted((root / "ops" / op).glob("node_*.py")) + sorted((root / "ops" / op).glob("binding.*"))
     return files
 
 

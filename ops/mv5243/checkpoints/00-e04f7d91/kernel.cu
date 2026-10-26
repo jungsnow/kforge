@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT
+//
+// GLM-5.3-Flash sparse MLA (DSA) attention for MI300X / MI325X (gfx942), sized for prefill chunks.
+//
+// Operator contract:
+//   out[t] = softmax(scale * q[t] K_t^T) K_t with K_t = kv[indices[indptr[t]:indptr[t + 1]]]: NoPE latent 512
+//   (K = V), 64 heads, bf16 q / kv / out, fp32 softmax. indices are global KV row ids (int32), ragged by indptr.
+//   Rows without keys are written as zeros. A row may hold at most 2048 keys (GLM-5.3-Flash index_topk); a longer
+//   row is written as NaN instead of a wrong value (kSlotTiles).
+//
+// The per-row tile loop is the MV-5244 decode kernel's. Only the schedule differs: a prefill chunk has enough rows to
+// fill every CU with one workgroup per row, so there is no split-K, no merge and no row prefix in LDS.
+#include <c10/hip/HIPStream.h>
+#include <hip/hip_runtime.h>
+#include <torch/extension.h>
+
+#include <cmath>
+#include <cstdint>
+
+namespace {
+
+constexpr int kHeads = 64;
+constexpr int kDim = 512;
+constexpr int kTile = 16;              // keys per tile
+constexpr int kWaves = 4;              // 16 heads per wave
+constexpr int kThreads = 64 * kWaves;
+constexpr int kRowBytes = kDim * 2;    // one bf16 KV row
+constexpr int kQuadBytes = kDim * 8;   // V^T: 4 keys x 512 dims
+constexpr int kVtOff = kTile * kRowBytes;    // V^T after K in each LDS buffer
+constexpr int kBufBytes = 2 * kVtOff;          // one tile: K 16 KB + V^T 16 KB
+constexpr int kSlotTiles = 128;                // tiles (2048 keys) one row's slot table covers
+
+typedef short short4_t __attribute__((ext_vector_type(4)));
+typedef float float4_t __attribute__((ext_vector_type(4)));
+typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
+typedef uint32_t u32x2 __attribute__((ext_vector_type(2)));
+typedef int i32x4 __attribute__((ext_vector_type(4)));
+
+__device__ __forceinline__ float4_t mfma16(u32x2 a, u32x2 b, float4_t c) {
+  return __builtin_amdgcn_mfma_f32_16x16x16bf16_1k(
+      __builtin_bit_cast(short4_t, a), __builtin_bit_cast(short4_t, b), c, 0, 0, 0);
+}
+
+// Two fp32 -> packed bf16 (round to nearest even), lo in bits 0..15.
+__device__ __forceinline__ uint32_t bf16x2(float lo, float hi) {
+  uint32_t a = __float_as_uint(lo), b = __float_as_uint(hi);
+  a += 0x7FFFu + ((a >> 16) & 1u);
+  b += 0x7FFFu + ((b >> 16) & 1u);
+  return (a >> 16) | (b & 0xFFFF0000u);
+}
+
+// fp32 -> the nearest bf16 value (round to nearest even), kept as fp32.
+__device__ __forceinline__ float bf16_round(float x) {
+  const uint32_t a = __float_as_uint(x);
+  return __uint_as_float((a + 0x7FFFu + ((a >> 16) & 1u)) & 0xFFFF0000u);
+}
+
+// Two bf16-valued fp32 -> packed bf16, lo in bits 0..15 (exact).
+__device__ __forceinline__ uint32_t pack_bf16x2(float lo, float hi) {
+  return (__float_as_uint(lo) >> 16) | (__float_as_uint(hi) & 0xFFFF0000u);
+}
+
+
+// V^T holds 16-B pairs (two dims x 4 keys); this permutation keeps both the transposed stores (lanes 64 B apart)
+// and the 8-B PV reads (16 consecutive dims) free of LDS bank conflicts.
+__device__ __forceinline__ int vt_pair(int p) { return p ^ ((p >> 3) & 3); }
+
+// kDepth: tiles in flight in the register ring (the LDS holds two more, double-buffered).
+template <int kDepth>
+__global__ __launch_bounds__(kThreads, 1) void sparse_mla_prefill_kernel(
+    const uint16_t* __restrict__ q, const uint16_t* __restrict__ kv, int64_t kv_stride,
+    const int* __restrict__ idx, const int* __restrict__ indptr, uint16_t* __restrict__ out, int T, float scale_log2) {
+  __shared__ __attribute__((aligned(16))) uint8_t lds[2 * kBufBytes];
+
+  const int w = __builtin_amdgcn_readfirstlane(threadIdx.x >> 6);
+  const int lane = threadIdx.x & 63, g = lane >> 4, c = lane & 15;
+  const int head = w * 16 + c;
+
+  // Workgroup b runs on XCD b % 8. Each XCD gets a contiguous range of rows: the tokens of one request share most
+  // of their KV rows, and those repeats then hit the same L2.
+  const int x = blockIdx.x & 7, per_xcd = T >> 3, rest = T & 7;
+  const int t = x * per_xcd + min(x, rest) + (blockIdx.x >> 3);
+  const int start = indptr[t];
+  const int n = indptr[t + 1] - start;
+  if (n <= 0) {
+    uint32_t* op = reinterpret_cast<uint32_t*>(out + static_cast<int64_t>(t) * kHeads * kDim);
+    for (int i = threadIdx.x; i < kHeads * kDim / 2; i += kThreads) op[i] = 0;
+    return;
+  }
+  const int tiles = (n + kTile - 1) / kTile;
+  const int tb = 0, te = tiles;
+
+  // Q of this lane's head, dims [32p + 8g, 32p + 8g + 8) for p = 0..15: the same dim order the K reads use.
+  u32x4 qr[16];
+  {
+    const uint16_t* qp = q + (static_cast<int64_t>(t) * kHeads + head) * kDim + 8 * g;
+#pragma unroll
+    for (int p = 0; p < 16; ++p) qr[p] = *reinterpret_cast<const u32x4*>(qp + 32 * p);
+  }
+
+  // Slot table in registers: lane l holds the KV rows of keys 4w..4w+3 of tiles tb + l and tb + 64 + l (keys past
+  // the row end repeat its last row and are masked; tiles past the range repeat tile tb). readlane fetches them.
+  const int k_begin = tb * kTile;
+  const int k_end = min(te * kTile, n);
+  i32x4 slot_tab[2];
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {
+    const int rel_tile = 64 * h + lane;
+    const int kb = k_begin + (rel_tile < te - tb ? rel_tile : 0) * kTile + 4 * w;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) slot_tab[h][k] = idx[start + min(kb + k, n - 1)];
+  }
+
+  // Wave w gathers keys 4w..4w+3 of a tile; lane covers dims [8 lane, 8 lane + 8) of each row. Every load is issued
+  // (tiles past the range re-read tile tb, an L2 hit) so the loads in flight are the same on every path.
+  u32x4 pf[kDepth][4];
+  auto load_tile = [&](int tile, u32x4(&dst)[4]) {
+    const int rel = tile < te ? tile - tb : 0;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      const int slot = rel < 64 ? __builtin_amdgcn_readlane(slot_tab[0][k], rel)
+                                : __builtin_amdgcn_readlane(slot_tab[1][k], rel - 64);
+      dst[k] = *reinterpret_cast<const u32x4*>(kv + static_cast<int64_t>(slot) * kv_stride + 8 * lane);
+    }
+  };
+
+  // Per-lane LDS offsets are tile-invariant; what varies per read is a compile-time constant, so every LDS access is
+  // base VGPR + instruction offset (no per-tile address VALU).
+  //   K store: row 4w + k, 16-B chunk lane ^ (row & 7).   V^T store: pair 4 lane + m of quad w.
+  //   K read (row c, chunk (4p + g) ^ (c & 7) = 4 (p ^ b) + (g ^ (c & 3)), b = bit 2 of c): k_par[p & 1] + 64 p.
+  //   V^T read (pair 8 dt + ((c >> 1) ^ (dt & 3)) of quad g, half c & 1): v_base[dt & 3] + 128 dt.
+  uint32_t ks_off[4], vs_off[4], v_base[4];
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const int row = 4 * w + k;
+    ks_off[k] = row * kRowBytes + ((lane ^ (row & 7)) << 4);
+    vs_off[k] = kVtOff + w * kQuadBytes + (vt_pair(4 * lane + k) << 4);
+    v_base[k] = kVtOff + g * kQuadBytes + (((c >> 1) ^ k) << 4) + ((c & 1) << 3);
+  }
+  const uint32_t k_col = c * kRowBytes + ((g ^ (c & 3)) << 4);
+  const uint32_t k_par[2] = {k_col + 64 * ((c >> 2) & 1), k_col - 64 * ((c >> 2) & 1)};
+
+  auto store_tile = [&](const u32x4(&src)[4], int buf) {
+    uint8_t* lb = lds + buf * kBufBytes;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) *reinterpret_cast<u32x4*>(lb + ks_off[k]) = src[k];
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {  // dims 8 lane + 2m (even) and + 1 (odd), 4 keys each
+      u32x4 e;
+      e.x = __builtin_amdgcn_perm(src[1][m], src[0][m], 0x05040100u);
+      e.y = __builtin_amdgcn_perm(src[3][m], src[2][m], 0x05040100u);
+      e.z = __builtin_amdgcn_perm(src[1][m], src[0][m], 0x07060302u);
+      e.w = __builtin_amdgcn_perm(src[3][m], src[2][m], 0x07060302u);
+      *reinterpret_cast<u32x4*>(lb + vs_off[m]) = e;
+    }
+  };
+
+  float4_t o[32];  // O^T: lane holds dims 16 dt + 4g + j of head c
+#pragma unroll
+  for (int i = 0; i < 32; ++i) o[i] = float4_t{0.f, 0.f, 0.f, 0.f};
+  float m_run = -INFINITY, l_run = 0.f;
+
+  auto compute_tile = [&](int tile, int buf, auto&& before_pv) {
+    const uint8_t* lb = lds + buf * kBufBytes;
+    auto read_k = [&](int p) { return *reinterpret_cast<const u32x4*>(lb + k_par[p & 1] + 64 * p); };
+    auto read_v = [&](int dt) { return *reinterpret_cast<const u32x2*>(lb + v_base[dt & 3] + 128 * dt); };
+    // S phase: K fragments run kAhead reads ahead of their MFMAs and the 32 V^T fragments are spread over the same
+    // phase (3 LDS reads per 2 MFMAs), so the LDS pipe works while the MFMA pipe does.
+    constexpr int kAhead = 4;
+    u32x4 kf[16];
+    u32x2 vf[32];
+#pragma unroll
+    for (int p = 0; p < kAhead; ++p) kf[p] = read_k(p);
+    float4_t s0 = {0.f, 0.f, 0.f, 0.f}, s1 = {0.f, 0.f, 0.f, 0.f};  // S^T: lane holds keys 4g + j of head c
+#pragma unroll
+    for (int p = 0; p < 16; ++p) {
+      if (p + kAhead < 16) kf[p + kAhead] = read_k(p + kAhead);
+      vf[2 * p] = read_v(2 * p);
+      vf[2 * p + 1] = read_v(2 * p + 1);
+      __builtin_amdgcn_sched_barrier(0);
+      s0 = mfma16(kf[p].xy, qr[p].xy, s0);
+      s1 = mfma16(kf[p].zw, qr[p].zw, s1);
+      __builtin_amdgcn_sched_barrier(0);
+    }
+    const float4_t s = s0 + s1;
+    const int key0 = tile * kTile + 4 * g;
+    float v[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v[j] = key0 + j < k_end ? s[j] * scale_log2 : -INFINITY;
+    float mx = fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
+    // Lazy rescale: keep a stale max until some key exceeds it by more than 2^8, so p <= 256 and the 128 AGPR
+    // accumulators are rescaled only a few times per row. Each lane checks its own 4 keys, so the cross-lane max
+    // (two ds_bpermute round trips) runs only on those tiles.
+    if (__builtin_amdgcn_ballot_w64(mx > m_run + 8.f)) {
+      mx = fmaxf(mx, __shfl_xor(mx, 16));
+      mx = fmaxf(mx, __shfl_xor(mx, 32));
+      const float m_new = fmaxf(m_run, mx);
+      const float alpha = __builtin_amdgcn_exp2f(m_run - m_new);
+      l_run *= alpha;
+      m_run = m_new;
+#pragma unroll
+      for (int i = 0; i < 32; ++i) o[i] *= alpha;
+    }
+    float pr[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) pr[j] = bf16_round(__builtin_amdgcn_exp2f(v[j] - m_run));
+    // l sums the bf16 p the PV MFMA uses, so O / l is an exact convex combination of V rows and a dominant key's p
+    // rounding cancels (prod gets that from its exact max, p = 1; the lazy max leaves p anywhere in (0, 256]).
+    l_run += (pr[0] + pr[1]) + (pr[2] + pr[3]);
+    const u32x2 pb = {pack_bf16x2(pr[0], pr[1]), pack_bf16x2(pr[2], pr[3])};
+    before_pv();  // the next tile's LDS store, issued so its writes run under the PV MFMAs
+    __builtin_amdgcn_sched_barrier(0);
+#pragma unroll
+    for (int dt = 0; dt < 32; ++dt) o[dt] = mfma16(vf[dt], pb, o[dt]);
+  };
+
+  // Ring slot (i - tb) % kDepth holds tile i until it is stored; LDS buffer (i - tb) % 2 holds it while computed.
+#pragma unroll
+  for (int k = 0; k < kDepth; ++k) load_tile(tb + k, pf[k]);
+  store_tile(pf[0], 0);
+  load_tile(tb + kDepth, pf[0]);
+  __syncthreads();
+  for (int base = tb; base < te; base += 2 * kDepth) {
+#pragma unroll
+    for (int u = 0; u < 2 * kDepth; ++u) {
+      const int tile = base + u;
+      const int nxt = (u + 1) % kDepth;              // ring slot of tile + 1
+      if (tile < te)
+        compute_tile(tile, u & 1, [&] {
+          if (tile + 1 < te) store_tile(pf[nxt], (u + 1) & 1);
+        });
+      load_tile(tile + 1 + kDepth, pf[nxt]);         // refill it with tile + 1 + kDepth (always issued)
+      if (tile < te) __syncthreads();
+    }
+  }
+
+  float l_sum = l_run + __shfl_xor(l_run, 16);
+  l_sum += __shfl_xor(l_sum, 32);
+  // A row longer than the slot table read wrapped slots: poison it (NaN) rather than return finite wrong values.
+  // Rows of <= 2048 keys (GLM-5.3-Flash index_topk) never get there.
+  const float inv = te - tb > kSlotTiles ? __builtin_nanf("") : 1.f / l_sum;
+  uint16_t* op = out + (static_cast<int64_t>(t) * kHeads + head) * kDim + 4 * g;
+#pragma unroll
+  for (int dt = 0; dt < 32; ++dt)
+    *reinterpret_cast<u32x2*>(op + 16 * dt) =
+        u32x2{bf16x2(o[dt][0] * inv, o[dt][1] * inv), bf16x2(o[dt][2] * inv, o[dt][3] * inv)};
+}
+
+}  // namespace
+
+void glm53flash_sparse_mla_prefill(torch::Tensor q, torch::Tensor kv, torch::Tensor indices, torch::Tensor indptr,
+                                   torch::Tensor out, double scale) {
+  TORCH_CHECK(q.is_cuda() && q.scalar_type() == torch::kBFloat16 && q.is_contiguous() && q.dim() == 3 &&
+                  q.size(1) == kHeads && q.size(2) == kDim,
+              "q must be a contiguous bf16 [T, 64, 512] tensor");
+  TORCH_CHECK(out.sizes() == q.sizes() && out.scalar_type() == q.scalar_type() && out.is_contiguous(),
+              "out must be a contiguous bf16 tensor shaped like q");
+  TORCH_CHECK(kv.scalar_type() == torch::kBFloat16 && kv.dim() == 2 && kv.size(1) == kDim && kv.stride(1) == 1 &&
+                  kv.stride(0) % 8 == 0,
+              "kv must be bf16 [rows, 512] with unit last stride and a 16-B aligned row stride");
+  TORCH_CHECK(indices.scalar_type() == torch::kInt32 && indptr.scalar_type() == torch::kInt32 &&
+                  indices.is_contiguous() && indptr.is_contiguous() && indptr.numel() == q.size(0) + 1,
+              "indices / indptr must be contiguous int32, indptr [T + 1]");
+  auto aligned16 = [](const torch::Tensor& t) { return reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0; };
+  TORCH_CHECK(aligned16(q) && aligned16(kv) && aligned16(out), "q / kv / out must be 16-B aligned (vector loads)");
+  const int T = static_cast<int>(q.size(0));
+  if (T == 0) return;
+  const hipStream_t stream = c10::hip::getCurrentHIPStream();
+  const float scale_log2 = static_cast<float>(scale * M_LOG2E);
+  hipLaunchKernelGGL(sparse_mla_prefill_kernel<2>, dim3(T), dim3(kThreads), 0, stream,
+                     reinterpret_cast<const uint16_t*>(q.data_ptr()), reinterpret_cast<const uint16_t*>(kv.data_ptr()),
+                     kv.stride(0), indices.data_ptr<int>(), indptr.data_ptr<int>(),
+                     reinterpret_cast<uint16_t*>(out.data_ptr()), T, scale_log2);
+}

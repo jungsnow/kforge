@@ -1,0 +1,34 @@
+# Default beams for a new MV-5243 run (copied into runs/<run>/run.toml by `kforge init-run`; edit them there).
+# Structural directions come from the MV-5243/5244 work so far; each beam keeps its own lineage.
+
+[[beams]]
+name = "exploit"
+kind = "exploit"
+weight = 2
+brief = "One focused change to the incumbent: scheduling (sched_barrier placement, kAhead), ring depth, LDS layout, waitcnt placement, XCD row order."
+
+[[beams]]
+name = "near-miss"
+kind = "near_miss"
+weight = 1
+
+[[beams]]
+name = "waves8"
+kind = "structural"
+weight = 1
+tags = ["ping-pong-8wave", "wave-specialization", "occupancy"]
+brief = "Two waves per SIMD: 8 waves x 16 heads x 256 dims, so one wave group's MFMA phase hides the other's gather and LDS phase. Needs the O accumulator split by dimension (256 per wave) and LDS that still fits two buffers in 64 KB. Estimated 1.3-1.6x if the issue rate, not HBM, is the limit."
+
+[[beams]]
+name = "heads32"
+kind = "structural"
+weight = 1
+tags = ["mfma-32x32x8", "head-packing"]
+brief = "32 heads x 256 dims per wave with v_mfma_f32_32x32x8bf16_1k: halves the LDS reads per MFMA FLOP and the register-file traffic of the 16x16x16 form. Mind the accumulator size (32x256 fp32 per wave) and AGPR pressure; keep -amdgpu-mfma-vgpr-form=1 in mind."
+
+[[beams]]
+name = "l2-reuse"
+kind = "structural"
+weight = 1
+tags = ["xcd-remap", "kv-reuse-across-heads", "persistent-kernel"]
+brief = "Raise L2 hit rate across the rows of one request: rows of a request share most of their 2048 keys. Order or batch rows so an XCD walks one request's rows together (persistent workgroups per XCD, or two rows per workgroup sharing gathered tiles)."

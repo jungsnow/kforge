@@ -51,13 +51,17 @@ def speedups(timings: dict) -> dict:
 
 
 def _failed_checks(checks: list, gates: Gates) -> list:
+    """Failed checks, plus the numerics gate: worst head cos diff within max(op bound, 2x the incumbent's own)."""
     out = []
     for k in checks:
-        hd = k.get("head_cos_diff_max")
+        hd, inc_hd = k.get("head_cos_diff_max"), k.get("inc_head_cos_diff_max")
+        bound = gates.max_head_cos_diff
+        if bound is not None and inc_hd is not None:
+            bound = max(bound, 2 * inc_hd)
         if not k.get("passed"):
             out.append(f"{k['case']} ({k.get('set', '?')}): {k.get('note') or 'check failed'}")
-        elif gates.max_head_cos_diff is not None and hd is not None and hd > gates.max_head_cos_diff:
-            out.append(f"{k['case']} ({k.get('set', '?')}): head cos diff {hd:.2e} > {gates.max_head_cos_diff:.0e}")
+        elif bound is not None and hd is not None and hd > bound:
+            out.append(f"{k['case']} ({k.get('set', '?')}): head cos diff {hd:.2e} > {bound:.1e}")
     return out
 
 

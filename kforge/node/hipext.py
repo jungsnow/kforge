@@ -23,6 +23,7 @@ _LLVM = re.compile(r"^-amdgpu-[\w.-]+(=[\w.,-]+)?$")
 class Built:
     ok: bool
     sha: str
+    name: str = ""                  # module name; the .so exports PyInit_<name>
     log: str = ""
     so: str = ""
     module: object = None
@@ -103,5 +104,5 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
     so = str(Path(mod.__file__).resolve())
     if not so.startswith(str(bdir.resolve())):
         return Built(False, sha, log=f"loaded {so}, expected a module under {bdir}: stale import")
-    return Built(True, sha, so=so, module=mod, resources=isa.resources(bdir, arch),
+    return Built(True, sha, name=name, so=so, module=mod, resources=isa.resources(bdir, arch),
                  globals=global_names(kernel.read_text()))

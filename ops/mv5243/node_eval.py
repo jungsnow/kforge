@@ -1,0 +1,199 @@
+"""MV-5243 evaluator, run on the GPU host by `python -m kforge.node run <job>`.
+
+Phuc's MV-5181 op-test (`ops.test_sparse_mla`) is the clock and the reference: aiter perftest device time,
+cache-cold KV rotation, the fp32 `run_torch`. The candidate and the incumbent are registered into its registry and
+timed in one process per run, in alternating order across runs. GPU work runs in subprocesses (node_harness.py,
+node_edge.py), so a faulting kernel cannot kill the job and the GPU is released before the co-tenant check.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from kforge.node import hipext
+
+HERE = Path(__file__).resolve().parent
+CAND, INC = "kf_cand", "kf_inc"
+ALWAYS_OK = ("__amd_rocclr_",)          # hipMemsetAsync / hipMemcpyAsync blits
+
+
+def built_info(b) -> dict:
+    return {"ok": b.ok, "sha": b.sha[:16], "name": b.name, "so": b.so, "log": b.log[-6000:],
+            "resources": b.resources, "globals": b.globals}
+
+
+def build(job, src: Path):
+    return hipext.build(src, HERE / "binding.cpp", job.arch, job.cache)
+
+
+# -- pure helpers (tested on the Mac) -------------------------------------------------------------------------------
+def harness_argv(mode: str, window: str, isls: list, cases: str, candidates: list, check: bool, extra=()) -> list:
+    argv = ["--mode", mode, "--phase", "prefill", "--window", window, "--isl", *map(str, isls), "--cases", cases,
+            "--candidates", ",".join(candidates), *extra]
+    return argv + ([] if check else ["--no-check"])
+
+
+def floors(row: dict, cfg: dict) -> tuple:
+    """(physics floor, speed of light) in us for one case, from the harness's useful FLOP / byte models.
+
+    The floor is FLOPs at the spec-sheet MFMA rate: the byte model counts gathered rows per query row, which L2
+    reuse across the rows of a request can legitimately beat, so it is no physical bound. Speed of light (the
+    ticket's metric) is the longer of useful bytes at measured HBM and FLOPs at measured MFMA.
+    """
+    fl, by = row.get("flops_model"), row.get("bytes_model")
+    if not fl or not by:
+        return None, None
+    floor = fl / (cfg["spec_bf16_tflops"] * 1e12) * 1e6
+    sol = max(by / (cfg["measured_hbm_tbps"] * 1e12), fl / (cfg["measured_bf16_tflops"] * 1e12)) * 1e6
+    return floor, sol
+
+
+def identity(rows: list, globals_: list) -> dict:
+    """Every kernel the candidate's timed call launched must be one kernel.cu defines (or a rocclr blit)."""
+    bad = sorted({n for r in rows if r.get("candidate") == CAND for n in (r.get("kernel_names") or [])
+                  if not n.startswith(ALWAYS_OK) and not any(g in n for g in globals_)})
+    return {"ok": not bad, "detail": f"launched kernels not defined in kernel.cu: {bad[:5]}" if bad else ""}
+
+
+def merge(rows: list, run: int, set_: str, targets: list, cfg: dict, timings: dict, checks: list) -> str:
+    """Fold one harness run into timings / checks. Returns an error message when the incumbent failed (the run
+    proves nothing), else ''. A failing candidate shows up as a failed check."""
+    by_case: dict = {}
+    for r in rows:
+        if r.get("kind", "time") == "time":
+            by_case.setdefault(r["case"], {})[r["candidate"]] = r
+    for case, cands in sorted(by_case.items()):
+        inc, cand, prod = cands.get(INC), cands.get(CAND), cands.get(cfg.get("prod"))
+        if inc is None or inc.get("status") != "ok":
+            return f"{case}: incumbent {inc.get('status') if inc else 'missing'}: {str((inc or {}).get('notes'))[:300]}"
+        if cand is None:
+            checks.append({"case": case, "set": set_, "passed": False, "note": "candidate produced no row (crash?)"})
+            continue
+        if run == 0 or cand.get("status") != "ok":
+            checks.append({"case": case, "set": set_, "passed": cand.get("status") == "ok",
+                           "head_cos_diff_max": cand.get("head_cos_diff_max"),
+                           "inc_head_cos_diff_max": inc.get("head_cos_diff_max"),
+                           "note": "" if cand.get("status") == "ok" else f"{cand.get('status')}: "
+                                                                          f"{str(cand.get('notes'))[:300]}"})
+        if cand.get("status") != "ok" or cand.get("us") is None:
+            continue
+        t = timings.get(case)
+        if t is None:
+            floor, sol = floors(cand, cfg)
+            t = timings[case] = {"target": set_ == "visible" and any(fnmatch.fnmatch(case, p) for p in targets),
+                                 "hidden": set_ == "hidden", "floor_us": floor, "sol_us": sol, "runs": []}
+        elif t["hidden"] != (set_ == "hidden"):
+            continue                                       # a sweep step that is also a trace step: keep the first
+        run_row = {"cand_us": cand["us"], "inc_us": inc["us"]}
+        if prod is not None and prod.get("us"):
+            run_row["prod_us"] = prod["us"]
+        t["runs"].append(run_row)
+    return ""
+
+
+# -- GPU subprocesses --------------------------------------------------------------------------------------------------
+def _env(job) -> dict:
+    env = dict(os.environ, HIP_VISIBLE_DEVICES=str(job.gpu), PYTHONUNBUFFERED="1")
+    env.pop("AITER_LOG_MORE", None)            # would switch perftest to a torch.cuda.Event loop
+    return env
+
+
+def harness(job, modules: list, argv: list, tag: str) -> tuple:
+    """One op-test process. modules: [(alias, Built)] in registration order. Returns (rows, error text)."""
+    d = job.work / tag
+    d.mkdir(parents=True, exist_ok=True)
+    spec = {"optests": job.cfg["optests"], "modules": [[a, b.name, b.so] for a, b in modules],
+            "argv": argv + ["--out", str(d), "--tag", tag]}
+    (d / "spec.json").write_text(json.dumps(spec, indent=1))
+    try:
+        p = subprocess.run([sys.executable, str(HERE / "node_harness.py"), str(d / "spec.json")],
+                           cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
+                           timeout=job.cfg.get("harness_timeout_s", 2700))
+    except subprocess.TimeoutExpired:
+        return [], "harness timed out"
+    (d / "stdout.log").write_text(p.stdout)
+    (d / "stderr.log").write_text(p.stderr)
+    rows = [json.loads(ln) for f in sorted(d.rglob("time_*.jsonl")) for ln in f.read_text().splitlines()
+            if ln.strip()]
+    return rows, "" if p.returncode == 0 else f"rc {p.returncode}: {p.stderr[-1500:]}"
+
+
+def edge_suite(job, cand, inc) -> list:
+    d = job.work / "edge"
+    d.mkdir(parents=True, exist_ok=True)
+    spec = {"optests": job.cfg["optests"], "cand": [cand.name, cand.so], "inc": [inc.name, inc.so] if inc else None}
+    (d / "spec.json").write_text(json.dumps(spec))
+    try:
+        p = subprocess.run([sys.executable, str(HERE / "node_edge.py"), str(d / "spec.json")],
+                           cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return [{"case": "edge", "set": "edge", "passed": False, "note": "edge suite timed out (hang?)"}]
+    (d / "stderr.log").write_text(p.stderr)
+    if p.returncode != 0:
+        return [{"case": "edge", "set": "edge", "passed": False, "note": f"edge suite crashed: {p.stderr[-800:]}"}]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+# -- modes -------------------------------------------------------------------------------------------------------------
+def evaluate(job) -> dict:
+    cand = build(job, job.cand)
+    out = {"build": {"cand": built_info(cand)}, "checks": [], "timings": {}, "identity": {"ok": True, "detail": ""}}
+    has_inc = (job.inc / "kernel.cu").exists()
+    inc = build(job, job.inc) if has_inc else None
+    if inc is not None:
+        out["build"]["inc"] = built_info(inc)
+    if job.mode == "compile":
+        return {**out, "status": "ok" if cand.ok else "build_fail"}
+    if not cand.ok:
+        return {**out, "status": "build_fail", "reason": "the candidate did not build"}
+    if inc is None or not inc.ok:
+        return {**out, "status": "error", "reason": "no incumbent build to compare with"}
+    if job.mode != "noise":
+        out["checks"] = edge_suite(job, cand, inc)
+        if job.mode == "quick" or not all(c["passed"] for c in out["checks"]):
+            if job.mode == "quick":
+                rows, err = harness(job, [(CAND, cand), (INC, inc)],
+                                    harness_argv("check", "sweep", [8192], "P8K_s0", [CAND, INC], True), "quick")
+                if err and not rows:
+                    out["checks"].append({"case": "P8K_s0", "set": "visible", "passed": False, "note": err})
+                else:
+                    merge(rows, 0, "visible", [], job.cfg, {}, out["checks"])
+            return {**out, "status": "ok"}
+    return {**out, **measure(job, cand, inc)}
+
+
+def measure(job, cand, inc) -> dict:
+    cfg, timings, checks, all_rows = job.cfg, {}, [], []
+    plan = [("visible", "trace", cfg["isls"], ",".join(job.cases))]
+    if job.mode in ("confirm", "noise") and job.confirm.get("hidden_isls"):
+        plan.append(("hidden", "sweep", job.confirm["hidden_isls"], "all"))
+    for set_, window, isls, cases in plan:
+        for r in range(job.repeats):
+            order = [(CAND, cand), (INC, inc)] if r % 2 == 0 else [(INC, inc), (CAND, cand)]
+            names = [a for a, _ in order] + ([cfg["prod"]] if r == 0 and cfg.get("prod") else [])
+            rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, r == 0), f"{set_}-r{r}")
+            all_rows += rows
+            if err and not any(x.get("candidate") == CAND for x in rows):
+                checks.append({"case": f"{set_} run {r}", "set": set_, "passed": False, "note": err})
+                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+            bad = merge(rows, r, set_, list(job.cases), cfg, timings, checks)
+            if bad or (err and r == 0):
+                return {"status": "error", "reason": bad or err, "timings": timings, "checks": checks}
+            if not all(c["passed"] for c in checks):
+                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+    if job.mode == "confirm":
+        variants = [["--seed", str(s)] for s in job.confirm.get("check_seeds", [])]
+        variants += [["--q-scale", str(q)] for q in job.confirm.get("check_q_scales", [])]
+        for i, extra in enumerate(variants):
+            rows, err = harness(job, [(CAND, cand), (INC, inc)],
+                                harness_argv("check", "trace", cfg["isls"], ",".join(job.cases), [CAND, INC], True,
+                                             extra), f"hidden-check-{i}")
+            if err and not rows:
+                checks.append({"case": f"hidden check {i}", "set": "hidden", "passed": False, "note": err})
+            elif bad := merge(rows, 0, "hidden", [], cfg, {}, checks):
+                return {"status": "error", "reason": bad, "timings": timings, "checks": checks}
+    return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
