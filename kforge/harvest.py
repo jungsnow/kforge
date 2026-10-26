@@ -22,6 +22,8 @@ def leaderboard(rows: list, prod: str, targets: list) -> dict:
     """Median time per (candidate, case) over runs; geomean speedup vs production over the target cases."""
     times, status, notes = defaultdict(lambda: defaultdict(list)), defaultdict(Counter), {}
     for r in rows:
+        if r["candidate"] == "kf_warm":       # the discarded warm-up slot, not a vendor
+            continue
         status[r["candidate"]][r["status"]] += 1
         if r["status"] == "ok" and r.get("us"):
             times[r["candidate"]][r["case"]].append(r["us"])

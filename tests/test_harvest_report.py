@@ -92,3 +92,8 @@ def test_report_and_publish(kb):
     readme = (dest / "README.md").read_text()
     assert "run `r1` checkpoint `01-idea-1`" in readme and "## 0001: idea 1" in readme
     assert 'kforge repro "ops/demo/checkpoints/01-idea-1"' in (dest / "repro.sh").read_text()
+
+
+def test_leaderboard_ignores_the_warm_up_slot():
+    rows = [row("prod", "P8K_s20", 400.0), row("kf_warm", "P8K_s20", 100.0), row("A", "P8K_s20", 200.0)]
+    assert "kf_warm" not in harvest.leaderboard(rows, "prod", ["P8K_s2*"])["status"]

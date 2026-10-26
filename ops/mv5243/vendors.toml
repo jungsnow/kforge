@@ -40,6 +40,11 @@ kind = "checkpoint"
 path = "checkpoints/00-e04f7d91"
 
 [[vendor]]
+name = "kforge_ckpt01"
+kind = "checkpoint"
+path = "checkpoints/01-ff3aa1de"
+
+[[vendor]]
 name = "aiter_main_default"
 kind = "source"
 repo = "https://github.com/ROCm/aiter"
