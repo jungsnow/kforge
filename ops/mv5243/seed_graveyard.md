@@ -1,0 +1,3 @@
+- [d7-coreV2] (redesign) One row-major K copy in LDS with V^T built by v_perm, triple-buffered — regress: 14.05 vs 13.55 ms (8K), 15.50 vs 15.03 ms (100K) on e04f7d91; its 32 b128 LDS reads per tile took 810 cycles against 524 for the b128 + b64 mix, and 64 extra v_perm added 255 cycles: LDS read throughput binds (thread trace, mi300-9, 2026-10-26)
+- [d7-h32] (redesign) 32 heads per wave with v_mfma_f32_32x32x8bf16_1k — regress: correct, 6-9 % slower than the kernel of its day; the pipelined variant h32p won back only ~2.5 % (0.93x) (mi300-9, 2026-10-26)
+- [d7-w8] (redesign) 8 waves per workgroup, 2 waves per SIMD (16 heads x 256 dims per wave) — regress: correct, 6-9 % slower (mi300-9, 2026-10-26)

@@ -122,7 +122,11 @@ def init_run(repo: Path, run_dir: Path, cfg: RunCfg) -> None:
         raise FileExistsError(f"{run_dir} already has a run.toml")
     write_run(run_dir, cfg)
     op = load_op(repo, cfg.op)
-    Ledger(run_dir).update_state(lambda s: s.update(incumbent={"id": f"ckpt-{op.start.name}", "dir": str(op.start)}))
+    led = Ledger(run_dir)
+    led.update_state(lambda s: s.update(incumbent={"id": f"ckpt-{op.start.name}", "dir": str(op.start)}))
+    seed = op.root / "seed_graveyard.md"           # dead ends measured before kforge (by people or other sessions)
+    if seed.exists():
+        led.bury_lines([ln for ln in seed.read_text().splitlines() if ln.startswith("- ")])
 
 
 class Loop:

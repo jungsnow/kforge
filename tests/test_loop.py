@@ -218,3 +218,10 @@ def test_unreachable_host_spends_no_agent_call(kb):
     loop.reachable = flaky
     loop.run(1, poll_s=0.001)
     assert agent.calls == 0 and loop.ledger.rows() == []
+
+
+def test_init_run_seeds_the_graveyard(kb):
+    (kb / "ops" / "demo" / "seed_graveyard.md").write_text("- [d7-x] (redesign) 32 heads per wave — regress: 6 % slower\n")
+    run = kb / "runs" / "seeded"
+    init_run(kb, run, RunCfg(name="seeded", op="demo", host="local", beams=[Beam("exploit", "exploit")]))
+    assert "- [d7-x] (redesign) 32 heads per wave — regress: 6 % slower" in (run / "graveyard.md").read_text()

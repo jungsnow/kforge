@@ -86,12 +86,14 @@ class Ledger:
 
     def bury(self, row: dict) -> None:
         why = "; ".join(row.get("reasons") or []) or "no reason recorded"
-        line = f"- [{row['id']}] ({row.get('beam', '?')}) {' '.join(str(row.get('idea', '')).split())} " \
-               f"— {row['verdict']}: {why}\n"
+        self.bury_lines([f"- [{row['id']}] ({row.get('beam', '?')}) {' '.join(str(row.get('idea', '')).split())} "
+                         f"— {row['verdict']}: {why}"])
+
+    def bury_lines(self, lines: list) -> None:
         with self._lock:
             path = self.dir / "graveyard.md"
             if not path.exists():
                 path.write_text("# Graveyard\n\nIdeas that failed, with the evidence. Retry one only if you can "
                                 "say why the evidence no longer applies.\n\n")
             with open(path, "a") as f:
-                f.write(line)
+                f.writelines(ln.rstrip("\n") + "\n" for ln in lines)
