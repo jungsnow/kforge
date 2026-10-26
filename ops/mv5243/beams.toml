@@ -38,5 +38,5 @@ tags = ["occupancy", "register-pressure", "lds-double-buffer", "latency"]
 brief = """Hide latency with a second, independent row per CU: two workgroups per CU means 2 waves per SIMD from \
 different rows (no cross-wave reduction, unlike d7's 8-wave split). That needs at most 32 KB of LDS per workgroup \
 (e.g. a single-buffered 16-key tile, K 16 KB + V^T 16 KB, with the next tile held in the register ring) and at most \
-256 VGPR + AGPR per lane (checkpoint 01 uses 290 + 34: O accumulators 128, Q 64, ring 32, K/V fragments ~32). The \
+256 registers per lane in total, VGPR + AGPR (checkpoint 01 uses 256 VGPR + 34 AGPR = 290: O accumulators 128, Q 64, ring 32, K/V fragments ~32). The \
 ISA table's waves/SIMD column must read 2. A first correct step that only reaches the budgets is fine."""

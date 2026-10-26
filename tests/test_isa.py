@@ -65,6 +65,11 @@ def test_parse_metadata_keeps_kernel_level_keys_only():
 
 def test_waves_per_simd():
     assert waves_per_simd("gfx942", vgpr=256, agpr=128, lds=65536, threads=256) == 1
+    # .vgpr_count already includes the AGPRs: checkpoint 01 is 256 VGPR + 34 AGPR = 290, one wave per SIMD; a
+    # 420-register kernel (256 + 164) still runs one wave, and 256 in total (e.g. 192 + 64) allows two.
+    assert waves_per_simd("gfx942", vgpr=290, agpr=34, lds=65536, threads=256) == 1
+    assert waves_per_simd("gfx942", vgpr=420, agpr=164, lds=65536, threads=256) == 1
+    assert waves_per_simd("gfx942", vgpr=256, agpr=64, lds=32768, threads=256) == 2
     assert waves_per_simd("gfx942", vgpr=128, agpr=0, lds=0, threads=256) == 4
     assert waves_per_simd("gfx942", vgpr=64, agpr=0, lds=0, threads=256) == 8
     assert waves_per_simd("gfx950", vgpr=128, agpr=0, lds=65536, threads=256) == 2

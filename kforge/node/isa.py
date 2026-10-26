@@ -86,10 +86,11 @@ def inst_counts(asm: str) -> dict:
 
 
 def waves_per_simd(arch: str, vgpr: int, agpr: int, lds: int, threads: int) -> int:
+    """`vgpr` is the metadata's .vgpr_count: on gfx90a and later it is already the unified total (the AGPRs start
+    at .amdhsa_accum_offset, after the arch VGPRs), so `agpr` must not be added again."""
     a = ARCH[arch]
     g = a["granule"]
-    regs = (-(-vgpr // 4) * 4 + agpr) if agpr else vgpr     # AGPRs start at a 4-aligned offset
-    regs = max(g, -(-regs // g) * g)
+    regs = max(g, -(-vgpr // g) * g)
     by_regs = a["regs"] // regs
     waves_per_wg = -(-threads // 64)
     by_lds = (a["lds"] // lds) * waves_per_wg // 4 if lds else a["waves"]
@@ -113,10 +114,12 @@ def table(res: dict) -> str:
     """One line per kernel, for the agent and the logs."""
     if not res:
         return "(no ISA resources found)"
-    rows = ["kernel | vgpr agpr sgpr | spills v/s | scratch | lds | waves/SIMD | mfma lds_r lds_w gload waitcnt agpr_copy"]
+    rows = ["kernel | vgpr+agpr=total sgpr | spills v/s | scratch | lds | waves/SIMD | "
+            "mfma lds_r lds_w gload waitcnt agpr_copy"]
     for name, r in res.items():
         i = r.get("insts", {})
-        rows.append(f"{name[:60]} | {r['vgpr']} {r['agpr']} {r['sgpr']} | {r['vgpr_spill']}/{r['sgpr_spill']} | "
+        regs = f"{r['vgpr'] - r['agpr']}+{r['agpr']}={r['vgpr']}"    # .vgpr_count is the unified total
+        rows.append(f"{name[:60]} | {regs} {r['sgpr']} | {r['vgpr_spill']}/{r['sgpr_spill']} | "
                     f"{r['scratch']} | {r['lds']} | {r.get('waves_per_simd', '?')} | {i.get('mfma', 0)} "
                     f"{i.get('lds_read', 0)} {i.get('lds_write', 0)} {i.get('global_load', 0)} {i.get('waitcnt', 0)} "
                     f"{i.get('agpr_copy', 0)}")
