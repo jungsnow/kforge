@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,9 @@ from kforge.node.fetch import fetch
 HERE = Path(__file__).resolve().parent
 CAND, INC = "kf_cand", "kf_inc"
 ALWAYS_OK = ("__amd_rocclr_",)          # hipMemsetAsync / hipMemcpyAsync blits
+# A process that dies like this while the incumbent (which passed these runs before) shares it: blame the candidate.
+CRASH = re.compile(r"memory access fault|illegal memory access|hipError|core dumped|segmentation fault|SIGSEGV|SIGABRT",
+                   re.I)
 
 
 def built_info(b) -> dict:
@@ -180,7 +184,7 @@ def measure(job, cand, inc) -> dict:
             names = [a for a, _ in order] + ([cfg["prod"]] if r == 0 and cfg.get("prod") else [])
             rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, r == 0), f"{set_}-r{r}")
             all_rows += rows
-            if err and not any(x.get("candidate") == CAND for x in rows):
+            if err and (CRASH.search(err) or not any(x.get("candidate") == CAND for x in rows)):
                 checks.append({"case": f"{set_} run {r}", "set": set_, "passed": False, "note": err})
                 return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
             bad = merge(rows, r, set_, list(job.cases), cfg, timings, checks)
