@@ -282,3 +282,18 @@ def test_agent_out_of_budget_still_gets_its_kernel_measured(kb):
     loop.run(1, poll_s=0.001)
     row = loop.ledger.rows()[0]
     assert row["verdict"] == "win" and "without an answer" in row["idea"] and not row.get("infra")
+
+
+def test_recalibration_after_an_evaluator_change_repins_it(kb):
+    """`kforge noise` exists to re-pin a changed evaluator, so its own job must not be judged against the old pin."""
+    shas = iter(["old", "new", "new"])
+
+    def submit(*a):
+        return dict(fake_submit(*a), evaluator_sha=next(shas), harness_sha="h")
+
+    loop = make(kb, FakeAgent(), submit=submit)
+    assert loop.ledger.state()["evaluator_sha"] == "old"
+    loop.calibrate()
+    assert loop.ledger.state()["evaluator_sha"] == "new"
+    inc = loop.path(loop.ledger.state()["incumbent"]["dir"])
+    assert loop.evaluate("explore", inc, inc, "x", 1)["status"] == "ok"     # later jobs match the new pin

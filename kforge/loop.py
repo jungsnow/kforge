@@ -213,26 +213,27 @@ class Loop:
     def ro_dirs(self) -> list:
         return [self.repo / d for d in ("museum", "knowledge", "third_party") if (self.repo / d).exists()]
 
-    def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int) -> dict:
-        """One node job; if the GPU is busy with someone else's work, the same candidate waits and tries again."""
+    def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int, pinned: bool = True) -> dict:
+        """One node job; if the GPU is busy with someone else's work, the same candidate waits and tries again.
+        pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself."""
         for attempt in range(1, self.busy_tries + 1):
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
             with self.gpu:
                 self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
                 res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
-            res = self.sanity(res)
+            res = self.sanity(res, pinned)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
             time.sleep(self.busy_wait_s)
         return res
 
-    def sanity(self, res: dict) -> dict:
+    def sanity(self, res: dict, pinned: bool = True) -> dict:
         """Results the run must not decide on: from another evaluator or harness than the run was calibrated with,
         missing a target case, or with the incumbent drifting from its calibrated time (a co-tenant's burst inside
         a job slows every kernel in it; the before/after checks cannot see it)."""
-        if res.get("status") != "ok":
+        if res.get("status") != "ok" or not pinned:
             return res
         st = self.ledger.state()
         for key in ("evaluator_sha", "harness_sha"):
@@ -256,7 +257,8 @@ class Loop:
     def calibrate(self) -> dict:
         self.wait_for_host()
         op, inc = self.op, self.ledger.state()["incumbent"]
-        res = self.evaluate("noise", self.path(inc["dir"]), self.path(inc["dir"]), "aa", op.gates.confirm_repeats)
+        res = self.evaluate("noise", self.path(inc["dir"]), self.path(inc["dir"]), "aa", op.gates.confirm_repeats,
+                            pinned=False)
         if res.get("status") != "ok":
             raise RuntimeError(f"calibration failed: {res.get('status')}: {str(res.get('reason'))[:500]}")
         # twice the median deviation: one clock step in one run must not widen a case's tolerance for the whole run
