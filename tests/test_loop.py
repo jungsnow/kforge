@@ -297,3 +297,29 @@ def test_recalibration_after_an_evaluator_change_repins_it(kb):
     assert loop.ledger.state()["evaluator_sha"] == "new"
     inc = loop.path(loop.ledger.state()["incumbent"]["dir"])
     assert loop.evaluate("explore", inc, inc, "x", 1)["status"] == "ok"     # later jobs match the new pin
+
+
+def test_attempt_whose_incumbent_was_replaced_is_judged_against_its_own(kb):
+    """A promotion while an agent works must not turn the attempt into a 'regress' of the promotion it lacks."""
+    seen = []
+
+    def submit(job_id, mode, cand, inc, out_dir, cases, repeats):
+        seen.append((mode, inc.name))
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    def agent(adir, cfg, ro_dirs):
+        new = loop.dir / "checkpoints" / "01-faster"
+        new.mkdir(parents=True)
+        (new / "kernel.cu").write_text("// cost: 80\n__global__ void k() {}\n")
+        loop.ledger.update_state(lambda s: s["incumbent"].update(id="0999", perf_id="0999",
+                                                                 dir="checkpoints/01-faster"))
+        (adir / "kernel.cu").write_text("// cost: 90\n__global__ void k() {}\n")
+        return AgentResult(True, answer={"idea": "x", "expected_gain_pct": 5, "arithmetic": "x"}, cost_usd=0.5)
+
+    loop = make(kb, agent, submit=submit)
+    start_dir = loop.path(loop.ledger.state()["incumbent"]["dir"]).name
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[0]
+    assert seen[-1] == ("explore", start_dir)             # timed against the incumbent it was built on
+    assert row["explore"] == "win" and row["verdict"] == "near_miss" and "port" in row["reasons"][0]
+    assert loop.ledger.state()["incumbent"]["id"] == "0999"

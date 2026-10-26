@@ -36,6 +36,7 @@ class Task:
     idea: str = ""
     file: Path | None = None        # a person's kernel to evaluate as is (kforge try)
     item: str | None = None         # inbox item id: requeued if the attempt dies of an infrastructure failure
+    inc: dict | None = None         # the incumbent when the task was made: the attempt is judged against it
 
 
 def now() -> str:
@@ -213,23 +214,25 @@ class Loop:
     def ro_dirs(self) -> list:
         return [self.repo / d for d in ("museum", "knowledge", "third_party") if (self.repo / d).exists()]
 
-    def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int, pinned: bool = True) -> dict:
+    def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int, pinned: bool = True,
+                 drift: bool = True) -> dict:
         """One node job; if the GPU is busy with someone else's work, the same candidate waits and tries again.
-        pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself."""
+        pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself; drift=False
+        when `inc` is not the incumbent the scoreboard was calibrated on."""
         for attempt in range(1, self.busy_tries + 1):
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
             with self.gpu:
                 self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
                 res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
-            res = self.sanity(res, pinned)
+            res = self.sanity(res, pinned, drift)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
             time.sleep(self.busy_wait_s)
         return res
 
-    def sanity(self, res: dict, pinned: bool = True) -> dict:
+    def sanity(self, res: dict, pinned: bool = True, drift: bool = True) -> dict:
         """Results the run must not decide on: from another evaluator or harness than the run was calibrated with,
         missing a target case, or with the incumbent drifting from its calibrated time (a co-tenant's burst inside
         a job slows every kernel in it; the before/after checks cannot see it)."""
@@ -241,7 +244,7 @@ class Loop:
                 return {"status": "invalid", "reason": f"{key} {res[key]} is not the run's {st[key]}: the evaluator "
                                                        f"or the harness changed; recalibrate with `kforge noise`"}
         board_us = {b["case"]: b["us"] for b in st["incumbent"].get("board", []) if b.get("target")}
-        if not board_us or not res.get("timings"):
+        if not drift or not board_us or not res.get("timings"):
             return res
         missing = sorted(c for c in board_us if c not in res["timings"])
         if missing:
@@ -282,14 +285,14 @@ class Loop:
             inc = st["incumbent"]
             if st.get("pending_tidy"):
                 self.ledger.update_state(lambda s: s.pop("pending_tidy", None))
-                return Task(Beam("tidy", "tidy"), inc)
+                return Task(Beam("tidy", "tidy"), inc, inc=dict(inc))
             done = set(st["inbox_done"])
             for item in inbox.items(self.dir):
                 if item.kind == "note" or item.id in done:
                     continue
                 self.ledger.update_state(lambda s, i=item.id: s["inbox_done"].append(i))
                 file = self.dir / "inbox" / item.file if item.file else None
-                return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id)
+                return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc))
             rows = self.ledger.rows()
             avail = {b.name for b in cfg.beams
                      if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))}
@@ -303,7 +306,7 @@ class Loop:
                     s["expanded"][parent["id"]] = s["expanded"].get(parent["id"], 0) + 1
 
             self.ledger.update_state(save)
-            return Task(beam, parent)
+            return Task(beam, parent, inc=dict(inc))
 
     # -- one attempt
     def wrappers(self) -> dict:
@@ -401,13 +404,22 @@ class Loop:
     def _judge(self, row: dict, adir: Path, task: Task) -> dict:
         op, st = self.op, self.ledger.state()
         inc = st["incumbent"]
+        # An attempt made against an incumbent that has since been replaced is judged against the one it started
+        # from: against the new one it would only measure the promotion it lacks, and bury a sound idea.
+        start = task.inc or inc
+        moved = start.get("perf_id", start["id"]) != inc.get("perf_id", inc["id"])
+        tidy = task.beam.kind == "tidy"
+        if moved and tidy:
+            return self._finish(row, Verdict("inconclusive", reasons=["the incumbent changed before this tidy of "
+                                                                      "the old one was judged"]), bury=False)
+        if moved:
+            inc = start
         inc_dir = self.path(inc["dir"])
         dlines, patch = diff(inc_dir, adir, op.editable)
         (adir / "diff.patch").write_text(patch)
         row.update(dlines=dlines, vs=inc["id"])
         if not patch:
             return self._finish(row, Verdict("neutral", reasons=["no change to the incumbent"]), bury=False)
-        tidy = task.beam.kind == "tidy"
 
         def keep(v: Verdict) -> bool:
             if not tidy:
@@ -415,10 +427,16 @@ class Loop:
             same = v.objective is not None and v.objective >= -equal_tol(op.gates, self._target_noise())
             return v.verdict in ("win", "simpler", "neutral") and same
 
-        res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats)
+        res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats, drift=not moved)
         row["infra"] = res.get("status") in ("error", "gpu_busy", "contaminated")
         v = decide(res, op.gates, st["noise"], dlines)
         row.update(score_us=score_us(res), explore=v.verdict)
+        if moved:
+            if v.promote:
+                v = Verdict("near_miss", v.objective, v.per_case,
+                            [f"won against {inc['id']}, the incumbent it started from, which "
+                             f"{st['incumbent']['id']} replaced meanwhile: port the change to the new incumbent"])
+            return self._finish(row, v)
         if keep(v):
             raw = self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats)
             row["infra"] = raw.get("status") in ("error", "gpu_busy", "contaminated")
