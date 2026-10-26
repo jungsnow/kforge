@@ -8,8 +8,6 @@ from pathlib import Path
 
 from .museum import Doc, cards, first_paragraph, split_front_matter
 
-KIND_ORDER = {"lesson": 0, "card": 1, "prior": 2, "external": 3}
-
 
 def lessons(repo: Path) -> list:
     out = []
@@ -76,10 +74,14 @@ def fetch(repo: Path) -> list:
     return done
 
 
-def reading_list(repo: Path, tags: set, limit: int = 12) -> list:
-    """Docs ranked by tag overlap (lessons first on ties); only docs sharing at least one tag."""
-    docs = lessons(repo) + cards(repo) + priors(repo) + external(repo)
-    scored = [(len(d.tags & tags), d) for d in docs]
-    scored = [(s, d) for s, d in scored if s > 0]
-    scored.sort(key=lambda x: (-x[0], KIND_ORDER[x[1].kind], x[1].title))
-    return [d for _, d in scored[:limit]]
+QUOTA = {"lesson": 4, "card": 6, "prior": 4, "external": 3}   # per kind, so cards (many tags) cannot crowd out priors
+
+
+def reading_list(repo: Path, tags: set, quota: dict = QUOTA) -> list:
+    """Per kind, the docs with the most tags in common (at least one), lessons first."""
+    out = []
+    for kind, docs in (("lesson", lessons(repo)), ("card", cards(repo)), ("prior", priors(repo)),
+                       ("external", external(repo))):
+        scored = sorted(((len(d.tags & tags), d) for d in docs), key=lambda x: (-x[0], x[1].title))
+        out += [d for n, d in scored if n > 0][:quota.get(kind, 0)]
+    return out

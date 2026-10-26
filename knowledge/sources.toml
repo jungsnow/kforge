@@ -1,0 +1,83 @@
+# Pinned external knowledge. `kforge knowledge-fetch` clones each source sparsely at its commit into
+# third_party/<name> (gitignored). Agents read them through their reading list, never edit them.
+# `entries` are the entry points the harness can put on a reading list, with tags from museum/README.md.
+
+[[source]]
+name = "geak-v4.2"
+repo = "https://github.com/AMD-AGI/GEAK"
+commit = "9af7c589597054d4889f923fbfd27fab55e2eb33"
+license = "Apache-2.0"
+paths = ["perf_knowledge/", "kernel_workflow/knowledge/learned/"]
+
+[[source.entries]]
+path = "perf_knowledge/hardware/cdna3_mi300"
+title = "GEAK hardware notes, CDNA3 (MI300)"
+tags = ["gfx942", "occupancy", "memory", "compute"]
+summary = "Sourced, dated MI300 facts: CU / XCD layout, caches, MFMA rates, occupancy rules."
+
+[[source.entries]]
+path = "perf_knowledge/hardware/cdna4_mi350"
+title = "GEAK hardware notes, CDNA4 (MI350)"
+tags = ["gfx950", "occupancy", "memory", "compute", "direct-to-lds"]
+summary = "Sourced, dated MI350 facts, including what changed from CDNA3."
+
+[[source.entries]]
+path = "perf_knowledge/operators/sparse_attention_nsa"
+title = "GEAK operator notes: sparse attention (NSA / DSA)"
+tags = ["sparse-mla", "attention", "gather"]
+summary = "Overview, tuning, numerics and backend notes for sparse attention; generic, it predates the DSv4 kernels."
+
+[[source.entries]]
+path = "perf_knowledge/optimization"
+title = "GEAK optimization techniques"
+tags = ["lds-swizzle", "lds-padding", "sched-barrier", "occupancy", "register-pressure", "buffer-load"]
+summary = "Technique write-ups for AMD GPUs, each with sources."
+
+[[source.entries]]
+path = "kernel_workflow/knowledge/learned"
+title = "GEAK learned cards (symptom, cause, fix; mostly gfx950)"
+tags = ["power", "measurement", "attention", "decode", "gemm", "moe", "head-packing", "split-k"]
+summary = "One lesson per card from GEAK's own runs, relative numbers only; method cards cover A/B on power-capped GPUs."
+
+[[source]]
+name = "flydsl"
+repo = "https://github.com/ROCm/FlyDSL"
+commit = "4c23ffcc180a424483901d0d55f0e1716cee3963"
+license = "Apache-2.0"
+paths = [".claude/skills/"]
+
+[[source.entries]]
+path = ".claude/skills/isa-resource-diff/SKILL.md"
+title = "FlyDSL skill: ISA resource diff"
+tags = ["register-pressure", "occupancy", "measurement"]
+summary = "Compare VGPR / spill / scratch / LDS before and after a change from the final .s, without a GPU."
+
+[[source.entries]]
+path = ".claude/skills/kernel-trace-analysis/SKILL.md"
+title = "FlyDSL skill: kernel trace analysis"
+tags = ["latency", "lds-bandwidth", "sched-barrier", "measurement"]
+summary = "rocprofv3 thread-trace hotspots mapped to source lines; stall taxonomy; L2 / HBM counter analysis."
+
+[[source.entries]]
+path = ".claude/skills/llvm/SKILL.md"
+title = "FlyDSL skill: LLVM knobs"
+tags = ["mfma-vgpr-form", "register-pressure", "measurement"]
+summary = "Prove a compiler knob reached the ISA with a negative control; knobs that silently do nothing; gfx950 clock noise."
+
+[[source.entries]]
+path = ".claude/skills/lds-optimization/SKILL.md"
+title = "FlyDSL skill: LDS optimization"
+tags = ["lds-swizzle", "lds-padding", "lds-double-buffer", "transpose-in-lds"]
+summary = "Bank conflicts, swizzles and padding on gfx942 / gfx950 LDS."
+
+[[source.entries]]
+path = ".claude/skills/prefetch-data-load/SKILL.md"
+title = "FlyDSL skill: prefetching data loads"
+tags = ["register-ring-prefetch", "direct-to-lds", "buffer-load"]
+summary = "Register and LDS prefetch patterns and how the waitcnt placement makes or breaks them."
+
+[[source.entries]]
+path = ".claude/skills/review-pr/SKILL.md"
+title = "FlyDSL skill: review rules T (tests) and P (performance evidence)"
+tags = ["measurement"]
+summary = "Tests that cannot fail, benchmarks that measure the wrong thing, warm-cache numbers."

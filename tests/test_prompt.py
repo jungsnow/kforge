@@ -50,7 +50,7 @@ def test_cards_index_and_reading_list(repo):
     idx = museum.write_index(repo).read_text()
     assert "[Demo attention kernel](demo-attn/CARD.md)" in idx
     rl = knowledge.reading_list(repo, {"gather", "xcd-remap", "gfx942", "sparse-mla"})
-    assert [d.kind for d in rl] == ["card", "lesson", "prior"]
+    assert [d.kind for d in rl] == ["lesson", "card", "prior"]
     assert knowledge.reading_list(repo, {"moe"}) == []
 
 
