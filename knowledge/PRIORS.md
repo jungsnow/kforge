@@ -87,6 +87,10 @@ Tags: gather, memory, buffer-load, xcd-remap, kv-reuse-across-heads
   - HipKittens found that tuning L2 alone can lose to the MALL (museum/hipkittens-gemm).
 - **Large pools.** The GLM-5.3-Flash pool is about 9.4 GB per layer, so byte offsets pass 2^31. Use 64-bit
   addressing. buffer_load needs a base split above 2 GiB.
+- **MV-5243 at 100K (estimate, 2026-10-27).** One 16384-row chunk makes ~33.5 M row gathers over roughly 100 K
+  unique KV rows (~100 MB). Each unique row is reused ~300 times, and the set fits the 256 MB Infinity Cache, so
+  most gathers can be served from it. The 1 GB output written per chunk competes with that set; keep it out of the
+  caches if you can (non-temporal stores, untested).
 
 ## Softmax numerics in bf16 attention
 Tags: lazy-rescale, bf16-exact-softmax, online-softmax, fp32-accum, split-k
@@ -124,6 +128,9 @@ Tags: launch, measurement, power
 - **Eager tuners and grid swizzles.** An eager tuner's ranking of grid-swizzle variants can invert under graph
   replay: aiter fmoe `_xcd4` rows were 1.8-4.3x slower in replay at decode sizes.
 - **Shared nodes.** Gate on VRAM and busy % at launch, not minutes before. Chip-wide SQ counters include co-tenants.
+- **Output buffer placement** (mi300-9, 2026-10-27): at P100k_s20, the same kernel measured 13.08-13.54 ms with
+  four separate output buffers and 12.60-12.65 ms with one shared buffer. kforge's MV-5243 evaluator gives the
+  candidate and the incumbent the same buffer for that reason. 8K was unaffected.
 - **Autotune.** Autotuned Triton kernels can pick a different config per run, depending on load: aiter
   `_sparse_attn_prefill_kernel` gave 387 vs 504 us. aiter turned that autotune off by default in #5590. Pin
   configs before comparing.
