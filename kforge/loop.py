@@ -55,7 +55,7 @@ def diff(old_dir: Path, new_dir: Path, files) -> tuple:
 
 
 def board(result: dict) -> list:
-    """Incumbent per visible case: median time, production time, speed-of-light floor."""
+    """Incumbent per visible case: median time, production time, speed of light."""
     out = []
     for case, t in result.get("timings", {}).items():
         if t.get("hidden") or not t.get("runs"):
@@ -63,7 +63,7 @@ def board(result: dict) -> list:
         us = median([r["inc_us"] for r in t["runs"]])
         prod = [r["prod_us"] for r in t["runs"] if r.get("prod_us")]
         out.append({"case": case, "target": bool(t.get("target")), "us": us,
-                    "prod_us": median(prod) if prod else None, "floor_us": t.get("floor_us")})
+                    "prod_us": median(prod) if prod else None, "sol_us": t.get("sol_us")})
     return out
 
 

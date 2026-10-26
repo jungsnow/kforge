@@ -30,7 +30,7 @@ class PromptCtx:
     parent: dict
     rules: str
     contract: str
-    board: list = field(default_factory=list)          # incumbent per case: case, target, us, prod_us, floor_us
+    board: list = field(default_factory=list)          # incumbent per case: case, target, us, prod_us, sol_us
     parent_isa: str = ""
     parent_reasons: list = field(default_factory=list)
     idea: str = ""
@@ -46,7 +46,7 @@ def render_board(board: list) -> str:
     lines = ["| case | target | incumbent us | vs prod | % of speed of light |", "|---|---|---|---|---|"]
     for r in board:
         prod = f"{r['prod_us'] / r['us']:.2f}x" if r.get("prod_us") else "-"
-        sol = f"{r['floor_us'] / r['us']:.0%}" if r.get("floor_us") else "-"
+        sol = f"{r['sol_us'] / r['us']:.0%}" if r.get("sol_us") else "-"
         lines.append(f"| {r['case']} | {'yes' if r.get('target') else ''} | {r['us']:.1f} | {prod} | {sol} |")
     return "\n".join(lines)
 

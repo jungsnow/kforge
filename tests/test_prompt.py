@@ -59,7 +59,7 @@ def ctx(repo, rows=(), **kw):
         write_kb(repo)
     base = dict(attempt_id="0042", beam=Beam("w8", "structural", 1, "8 waves x 16 heads"),
                 parent={"id": "0040", "dir": "attempts/0040"}, rules="RULES-TEXT", contract="CONTRACT-TEXT",
-                board=[{"case": "P100k_s20", "target": True, "us": 15100.0, "prod_us": 55400.0, "floor_us": 9000.0}],
+                board=[{"case": "P100k_s20", "target": True, "us": 15100.0, "prod_us": 55400.0, "sol_us": 9000.0}],
                 rows=list(rows), graveyard=["- [0007] (w8) triple-buffer K — regress: P100k_s20 -4.1%"],
                 notes=["focus on 100K"], reading=knowledge.reading_list(repo, {"gather"}))
     base.update(kw)
