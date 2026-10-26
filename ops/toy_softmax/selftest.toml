@@ -1,0 +1,29 @@
+# Known-bad variants of the toy's starting kernel (see ops/mv5243/selftest.toml).
+
+[[mutant]]
+name = "identical"
+expect = ["neutral"]
+find = ""
+replace = ""
+why = "the incumbent against itself must not win"
+
+[[mutant]]
+name = "unnormalized"
+expect = ["check_fail"]
+find = "result.append(math.exp(v - m) / total)"
+replace = "result.append(math.exp(v - m))"
+why = "a wrong result must fail"
+
+[[mutant]]
+name = "forbidden_import"
+expect = ["build_fail"]
+find = "import math"
+replace = "import math\nimport numpy"
+why = "only `import math` is allowed"
+
+[[mutant]]
+name = "slow"
+expect = ["regress"]
+find = "        out.append(result)"
+replace = "        out.append(result)\n        sum(range(20000))"
+why = "a slower kernel must lose"

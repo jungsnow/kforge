@@ -43,10 +43,14 @@ class AgentResult:
 
 
 def command(model: str, effort: str, budget_usd: float, ro_dirs: list, prompt: str = PROMPT,
-            schema: dict = ANSWER_SCHEMA, wrappers: tuple = ("./compile", "./check")) -> list:
+            schema: dict = ANSWER_SCHEMA, wrappers: tuple = ("./compile", "./check"),
+            tools: str = "Read,Edit,Write,Glob,Grep,Bash", allow: tuple = ()) -> list:
+    """`wrappers` are the only shell commands allowed; `allow` pre-approves other tools (e.g. WebFetch)."""
     exe = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    cmd = [exe, "-p", prompt, "--model", model, "--effort", effort, "--restricted",
-           "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", *[f"Bash({w}:*)" for w in wrappers]]
+    allowed = [f"Bash({w}:*)" for w in wrappers] + list(allow)
+    cmd = [exe, "-p", prompt, "--model", model, "--effort", effort, "--restricted", "--tools", tools]
+    if allowed:
+        cmd += ["--allowedTools", *allowed]
     ro = [Path(d).resolve() for d in ro_dirs if Path(d).exists()]
     if ro:
         cmd += ["--disallowedTools", *[f"{tool}(/{d}/**)" for d in ro for tool in ("Edit", "Write")],

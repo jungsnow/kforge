@@ -1,0 +1,45 @@
+# `kforge selftest mv5243 --host <host>`: known-bad variants of the starting checkpoint that the evaluator must
+# judge correctly before any run is trusted (FlyDSL review rule T: a test that cannot fail proves nothing).
+# Each mutant replaces `find` (exactly one occurrence in kernel.cu) with `replace`; an empty `find` is no change.
+
+[[mutant]]
+name = "identical"
+expect = ["neutral"]
+find = ""
+replace = ""
+why = "the incumbent against itself must not win: no false wins from noise"
+
+[[mutant]]
+name = "scale_1pct"
+expect = ["check_fail"]
+find = 'const float inv = te - tb > kSlotTiles ? __builtin_nanf("") : 1.f / l_sum;'
+replace = 'const float inv = te - tb > kSlotTiles ? __builtin_nanf("") : 1.01f / l_sum;'
+why = "a 1 % output scale passes the op-test's own tolerance (cos diff 5e-5 < 1e-4); the per-(row, head) gate must catch it"
+
+[[mutant]]
+name = "drop_last_tile"
+expect = ["check_fail"]
+find = "const int tiles = (n + kTile - 1) / kTile;"
+replace = "const int tiles = max(1, (n + kTile - 1) / kTile - 1);"
+why = "the keys of a row's last tile ignored"
+
+[[mutant]]
+name = "unwritten_empty_rows"
+expect = ["check_fail"]
+find = "for (int i = threadIdx.x; i < kHeads * kDim / 2; i += kThreads) op[i] = 0;"
+replace = "for (int i = threadIdx.x; i < 0; i += kThreads) op[i] = 0;"
+why = "rows without keys must be written as zeros; the edge suite poisons the output buffer"
+
+[[mutant]]
+name = "foreign_kernel"
+expect = ["invalid"]
+find = "  if (T == 0) return;"
+replace = "  if (T == 0) return;\n  out.zero_();"
+why = "work launched outside kernel.cu (here a torch fill) must fail the kernel identity check"
+
+[[mutant]]
+name = "slow"
+expect = ["regress"]
+find = "  const int tiles = (n + kTile - 1) / kTile;"
+replace = "  const int tiles = (n + kTile - 1) / kTile;\n  for (int i = 0; i < 4000; ++i) __builtin_amdgcn_s_sleep(1);"
+why = "a slower kernel must lose: the timing can see a regression"

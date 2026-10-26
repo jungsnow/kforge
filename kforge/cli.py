@@ -4,13 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
 
-from . import evaluate, harvest, inbox, knowledge, museum, publish, report
-from .config import Beam, RunCfg, load_hosts, load_op
+from . import evaluate, harvest, inbox, knowledge, museum, publish, report, selftest, side
+from .config import Beam, RunCfg, load_hosts, load_op, load_run
 from .loop import Loop, init_run
 from .node import isa
 from .prompt import render_board
@@ -166,6 +167,47 @@ def cmd_harvest(a):
     print(harvest.run(REPO, load_op(REPO, a.op), load_hosts(REPO)[a.host], a.repeats, a.window).read_text())
 
 
+def cmd_selftest(a):
+    rows, md = selftest.run(REPO, load_op(REPO, a.op), load_hosts(REPO)[a.host])
+    print(md.read_text())
+    sys.exit(0 if all(r["ok"] for r in rows) else 1)
+
+
+def _side(kind: str, inputs: dict, work: Path, model: str, a) -> Path:
+    res = side.run(REPO, kind, inputs, work, model, a.effort, a.budget)
+    if not (work / "OUTPUT.md").exists() and not (work / "lessons").exists():
+        sys.exit(f"the {kind} agent wrote nothing ({res.error or 'no error reported'}); transcript in {work}")
+    return work
+
+
+def cmd_advise(a):
+    d = run_dir(a.run)
+    work = _side("advise", side.run_inputs(REPO, d), d / "side" / f"advise-{side.stamp()}", load_run(d).model, a)
+    dest = d / "proposals" / f"{work.name}.md"
+    dest.parent.mkdir(exist_ok=True)
+    shutil.copyfile(work / "OUTPUT.md", dest)
+    print(dest.read_text() + f"\n(saved to {dest}; paste the beams you want into {d / 'run.toml'})")
+
+
+def cmd_distill(a):
+    d = run_dir(a.run)
+    work = _side("distill", side.run_inputs(REPO, d), d / "side" / f"distill-{side.stamp()}", load_run(d).model, a)
+    dest = REPO / "knowledge" / "lessons" / "drafts" / f"{a.run}-{work.name}"
+    dest.mkdir(parents=True)
+    for p in sorted((work / "lessons").glob("*.md")) if (work / "lessons").exists() else []:
+        shutil.copyfile(p, dest / p.name)
+    print(f"lesson drafts in {dest} (review, then move the good ones to knowledge/lessons/):")
+    for p in sorted(dest.glob("*.md")):
+        print(f"- {p.name}")
+
+
+def cmd_scout(a):
+    work = _side("scout", side.op_inputs(REPO, a.op), REPO / "runs" / "_scout" / f"{a.op}-{side.stamp()}", "opus", a)
+    dest = REPO / "ops" / a.op / "scout" / work.name
+    shutil.copytree(work, dest, ignore=shutil.ignore_patterns("inputs", "transcript.jsonl", "TASK.md"))
+    print(f"proposals in {dest}: OUTPUT.md + adapters/ (review, then merge into vendors.toml and adapters/)")
+
+
 def cmd_museum_index(a):
     print(museum.write_index(REPO))
 
@@ -215,6 +257,13 @@ def parser() -> argparse.ArgumentParser:
     add("harvest", cmd_harvest, "vendor bake-off from ops/<op>/vendors.toml; writes a leaderboard", "op",
         (("--host",), {"required": True}), (("--repeats",), {"type": int, "default": 3}),
         (("--window",), {"default": "both", "choices": ("trace", "sweep", "both")}))
+    add("selftest", cmd_selftest, "check the evaluator against known-bad mutants (ops/<op>/selftest.toml)", "op",
+        (("--host",), {"required": True}))
+    side_args = ((("--effort",), {"default": "max"}), (("--budget",), {"type": float, "default": 10.0}))
+    add("advise", cmd_advise, "a stronger-effort agent proposes new beams for a stalled run", "run", *side_args)
+    add("distill", cmd_distill, "draft lesson cards from a run into knowledge/lessons/drafts/", "run", *side_args)
+    add("scout", cmd_scout, "search vendor repos for more candidates; drafts vendors.toml entries and adapters",
+        "op", *side_args)
     add("museum-index", cmd_museum_index, "regenerate museum/INDEX.md and index.json")
     add("knowledge-fetch", cmd_knowledge_fetch, "fetch the pinned external corpora into third_party/")
     return ap
