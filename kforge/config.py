@@ -71,6 +71,7 @@ class Host:
     env: str = ""               # shell snippet sourced before every node command
     python: str = "python3"
     gpu: int = 0
+    gate: bool = True           # refuse jobs unless the GPU is idle; false only for CPU-only hosts (the toy op)
     ops: dict = field(default_factory=dict)   # per-op host settings (paths of harnesses on that host)
 
 

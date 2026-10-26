@@ -100,8 +100,8 @@ def _attempt_job(adir: Path, mode: str) -> dict:
     n = len(list((adir / "eval").glob(f"{mode}-*"))) if (adir / "eval").exists() else 0
     out = adir / "eval" / f"{mode}-{n}"
     job = f"{Path(meta['run']).name}-{adir.name}-{mode}{n}"
-    return evaluate.submit(Path(meta["repo"]), loop.op, host, job, mode, adir, Path(meta["parent_dir"]), out, [], 1,
-                           poll_s=5)
+    return evaluate.submit(Path(meta["repo"]), loop.op, host, job, mode, adir, Path(meta["parent_dir"]), out,
+                           list(loop.op.target_cases), 1, poll_s=5)
 
 
 def cmd_compile(a):

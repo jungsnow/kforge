@@ -1,0 +1,22 @@
+# A CPU-only op for trying kforge without a GPU: row softmax in plain Python. Timing is perf_counter, so expect
+# a few percent of noise; the gates below are looser than a GPU op's.
+name = "toy_softmax"
+title = "Row softmax in pure Python (CPU toy)"
+arch = "cpu"
+lang = "python"
+editable = ["kernel.py"]
+tags = ["toy"]
+start = "checkpoints/00-naive"
+target_cases = ["rows64x256", "rows512x64"]
+
+[gates]
+min_gain = 0.03
+max_regress = 0.05
+repeats = 3
+confirm_repeats = 3
+
+[node]
+calls = 20
+
+[confirm]
+hidden = ["rows7x1000", "rows2000x3"]

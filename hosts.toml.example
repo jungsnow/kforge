@@ -18,6 +18,8 @@ gpu = 7
 [hosts.mi300-9.ops.mv5243]
 optests = "/workspace/mv5244/mv-5181-kernel-candidates/optests"
 
+# CPU-only host for the toy op (no GPU to gate on).
 [hosts.local]
 transport = "local"
 workdir = "/tmp/kforge-local"
+gate = false
