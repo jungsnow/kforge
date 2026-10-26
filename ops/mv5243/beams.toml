@@ -31,10 +31,12 @@ d7's core v2 (one row-major K copy, V built with v_perm) lost: 32 b128 LDS reads
 524 for the b128 + b64 mix, plus 255 cycles of v_perm; keep the read mix. A first, slower but correct step is fine."""
 
 [[beams]]
-name = "l2-reuse"
+name = "two-wg-per-cu"
 kind = "structural"
 weight = 1
-tags = ["xcd-remap", "kv-reuse-across-heads", "persistent-kernel"]
-brief = """Raise L2 hits across the rows of one request (they share most of their 2048 keys): walk one request's rows \
-together on one XCD (persistent workgroups per XCD), or two rows per workgroup sharing gathered tiles. Balance L2 \
-against the 256 MB Infinity Cache: HipKittens lost 11 % optimizing L2 alone (museum/hipkittens-gemm, grid order)."""
+tags = ["occupancy", "register-pressure", "lds-double-buffer", "latency"]
+brief = """Hide latency with a second, independent row per CU: two workgroups per CU means 2 waves per SIMD from \
+different rows (no cross-wave reduction, unlike d7's 8-wave split). That needs at most 32 KB of LDS per workgroup \
+(e.g. a single-buffered 16-key tile, K 16 KB + V^T 16 KB, with the next tile held in the register ring) and at most \
+256 VGPR + AGPR per lane (checkpoint 01 uses 290 + 34: O accumulators 128, Q 64, ring 32, K/V fragments ~32). The \
+ISA table's waves/SIMD column must read 2. A first correct step that only reaches the budgets is fine."""
