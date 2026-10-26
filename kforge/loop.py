@@ -23,6 +23,7 @@ from .node import isa
 from .prompt import PromptCtx, build_task
 
 BURY = ("check_fail", "regress", "neutral")      # evidence that an idea does not work; never inconclusive results
+                                                 # (structural beams: only check_fail; slower steps are their lineage)
 POLL_S = 10
 
 
@@ -234,10 +235,19 @@ class Loop:
 
     def run_task(self, task: Task) -> dict:
         aid = self.ledger.next_id()
-        adir = self.dir / "attempts" / aid
-        self._prepare(adir, self.path(task.parent["dir"]))
         row = {"id": aid, "beam": task.beam.name, "kind": task.beam.kind, "parent": task.parent["id"],
                "dir": f"attempts/{aid}", "started": now(), "idea": task.idea}
+        try:
+            return self._attempt(row, task)
+        except Exception as e:  # noqa: BLE001 - logged as an inconclusive attempt; the run goes on
+            self.log(f"{aid}: loop error\n{traceback.format_exc()}")
+            return self._finish(row, Verdict("inconclusive", reasons=[f"loop error: {type(e).__name__}: {e}"]),
+                                bury=False)
+
+    def _attempt(self, row: dict, task: Task) -> dict:
+        aid = row["id"]
+        adir = self.dir / "attempts" / aid
+        self._prepare(adir, self.path(task.parent["dir"]))
         if task.file is not None:
             shutil.copyfile(task.file, adir / self.op.editable[0])
             row["source"] = "human"
@@ -283,6 +293,7 @@ class Loop:
     def _promote(self, row: dict, adir: Path, res: dict, tidy: bool) -> None:
         op, st = self.op, self.ledger.state()
         old = st["incumbent"]
+        tidy = tidy and self.path(old["dir"]).is_relative_to(self.dir)   # never rewrite an op's checkpoint
         if tidy:                                           # same checkpoint, readable code; keep the raw version
             cdir = self.path(old["dir"])
             for f in op.editable:
@@ -327,8 +338,10 @@ class Loop:
     def _finish(self, row: dict, v: Verdict, bury: bool = True) -> dict:
         row.update(verdict=v.verdict, objective=v.objective, reasons=v.reasons, per_case=v.per_case, finished=now())
         self.ledger.append(row)
-        if bury and v.verdict in BURY and row.get("kind") != "tidy":
+        if bury and v.verdict in BURY and row.get("kind") not in ("tidy", "structural"):
             self.ledger.bury(row)
+        elif bury and v.verdict == "check_fail" and row.get("kind") == "structural":
+            self.ledger.bury(row)                          # a redesign's slower steps are stepping stones, not failures
 
         def count(s):
             s["since_promotion"] = 0 if row.get("promoted") else s["since_promotion"] + 1

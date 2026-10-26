@@ -150,3 +150,22 @@ def test_one_loop_per_run(kb):
     (loop.dir / "loop.pid").write_text("1")
     with pytest.raises(RuntimeError, match="already runs"):
         loop.run(1)
+
+
+def test_structural_steps_are_not_buried_and_errors_are_logged(kb):
+    from kforge.config import write_run, load_run
+    loop = make(kb, FakeAgent("// cost: 120\n__global__ void k() {}\n"))
+    cfg = load_run(loop.dir)
+    cfg.beams = [Beam("w8", "structural", 1, "redesign")]
+    write_run(loop.dir, cfg)
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[0]
+    assert row["verdict"] == "regress" and not (loop.dir / "graveyard.md").exists()
+
+    def broken(adir, cfg, ro):
+        raise RuntimeError("disk full")
+
+    loop.agent_fn = broken
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[1]
+    assert row["verdict"] == "inconclusive" and "disk full" in row["reasons"][0]

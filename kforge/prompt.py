@@ -52,9 +52,10 @@ def render_board(board: list) -> str:
 
 
 def _row_line(r: dict) -> str:
-    obj = f" {r['objective']:+.1%}" if r.get("objective") is not None else ""
+    obj = f" {r['objective']:+.1%} vs incumbent" if r.get("objective") is not None else ""
+    score = f", {r['score_us']:.1f} us" if r.get("score_us") else ""
     why = f" ({r['reasons'][0]})" if r.get("reasons") else ""
-    return f"- [{r['id']}] {r['verdict']}{obj}: {r.get('idea', '')}{why}"
+    return f"- [{r['id']}] {r['verdict']}{obj}{score}: {r.get('idea', '')}{why}"
 
 
 def _section(title: str, body: str) -> str:
