@@ -19,7 +19,7 @@ from kforge.node import hipext
 from kforge.node.fetch import fetch
 
 HERE = Path(__file__).resolve().parent
-CAND, INC = "kf_cand", "kf_inc"
+CAND, INC, WARM = "kf_cand", "kf_inc", "kf_warm"
 ALWAYS_OK = ("__amd_rocclr_",)          # hipMemsetAsync / hipMemcpyAsync blits
 # A process that dies like this while the incumbent (which passed these runs before) shares it: blame the candidate.
 CRASH = re.compile(r"memory access fault|illegal memory access|hipError|core dumped|segmentation fault|SIGSEGV|SIGABRT",
@@ -107,12 +107,18 @@ def _env(job) -> dict:
     return env
 
 
-def harness(job, modules: list, argv: list, tag: str, adapters: list = ()) -> tuple:
-    """One op-test process. modules: [(alias, Built)] in registration order. Returns (rows, error text)."""
+def harness(job, modules: list, argv: list, tag: str, adapters: list = (), warm=None) -> tuple:
+    """One op-test process. modules: [(alias, Built)] in registration order; warm: a Built timed first in every
+    case and discarded (see node_harness.py). Returns (rows, error text)."""
     d = job.work / tag
     d.mkdir(parents=True, exist_ok=True)
+    if warm is not None:
+        modules = [(WARM, warm)] + list(modules)
+        i = argv.index("--candidates") + 1
+        argv = argv[:i] + [f"{WARM},{argv[i]}"] + argv[i + 1:]
     spec = {"optests": job.cfg["optests"], "modules": [[a, b.name, b.so] for a, b in modules],
-            "adapters": list(adapters), "argv": argv + ["--out", str(d), "--tag", tag]}
+            "adapters": list(adapters), "warm": WARM if warm is not None else None,
+            "argv": argv + ["--out", str(d), "--tag", tag]}
     (d / "spec.json").write_text(json.dumps(spec, indent=1))
     try:
         p = subprocess.run([sys.executable, str(HERE / "node_harness.py"), str(d / "spec.json")],
@@ -162,7 +168,7 @@ def evaluate(job) -> dict:
     if job.mode == "bench":                     # an agent's own rough timing: not a verdict, no checks
         rows, err = harness(job, [(CAND, cand), (INC, inc)],
                             harness_argv("time", "trace", job.cfg["isls"], job.cfg.get("bench_cases", "P8K_s20,P100k_s20"),
-                                         [CAND, INC], False), "bench")
+                                         [CAND, INC], False), "bench", warm=inc)
         if err and not rows:
             return {**out, "status": "error", "reason": err}
         merge(rows, 1, "visible", list(job.cases), job.cfg, out["timings"], out["checks"])
@@ -189,8 +195,9 @@ def measure(job, cand, inc) -> dict:
     for set_, window, isls, cases in plan:
         for r in range(job.repeats):
             order = [(CAND, cand), (INC, inc)] if r % 2 == 0 else [(INC, inc), (CAND, cand)]
-            names = [a for a, _ in order] + ([cfg["prod"]] if r == 0 and cfg.get("prod") else [])
-            rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, r == 0), f"{set_}-r{r}")
+            names = [a for a, _ in order]
+            rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, r == 0), f"{set_}-r{r}",
+                                warm=inc)
             all_rows += rows
             if err and (CRASH.search(err) or not any(x.get("candidate") == CAND for x in rows)):
                 checks.append({"case": f"{set_} run {r}", "set": set_, "passed": False, "note": err})
@@ -200,6 +207,8 @@ def measure(job, cand, inc) -> dict:
                 return {"status": "error", "reason": bad or err, "timings": timings, "checks": checks}
             if not all(c["passed"] for c in checks):
                 return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+    if job.mode in ("confirm", "noise") and cfg.get("prod"):
+        add_prod(job, inc, plan, timings)
     if job.mode == "confirm":
         variants = [["--seed", str(s)] for s in job.confirm.get("check_seeds", [])]
         variants += [["--q-scale", str(q)] for q in job.confirm.get("check_q_scales", [])]
@@ -212,6 +221,18 @@ def measure(job, cand, inc) -> dict:
             elif bad := merge(rows, 0, "hidden", [], cfg, {}, checks):
                 return {"status": "error", "reason": bad, "timings": timings, "checks": checks}
     return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+
+
+def add_prod(job, inc, plan: list, timings: dict) -> None:
+    """Production's time per case for the scoreboard, in a process of its own (after the warm-up slot), so its
+    2-second Triton runs never sit between the two kernels being compared."""
+    for set_, window, isls, cases in plan:
+        rows, _ = harness(job, [], harness_argv("time", window, isls, cases, [job.cfg["prod"]], False), f"{set_}-prod",
+                          warm=inc)
+        for r in rows:
+            t = timings.get(r["case"])
+            if r.get("candidate") == job.cfg["prod"] and r.get("status") == "ok" and t and t["runs"]:
+                t["runs"][0]["prod_us"] = r["us"]
 
 
 def bakeoff(job) -> dict:
@@ -240,7 +261,7 @@ def bakeoff(job) -> dict:
     rows, errors = [], []
     for r in range(job.repeats):
         got, err = harness(job, modules, harness_argv("time", window, job.cfg["isls"], "all", names, r == 0),
-                           f"bakeoff-r{r}", adapters)
+                           f"bakeoff-r{r}", adapters, warm=next((b for _, b in modules), None))
         rows += [dict(x, run=r) for x in got]
         if err:
             errors.append(f"run {r}: {err[-600:]}")

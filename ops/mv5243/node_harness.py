@@ -2,8 +2,11 @@
     python node_harness.py spec.json       (cwd = the op-test's optests/ directory)
 
 spec.json: {"optests": dir, "modules": [[alias, module name, .so path], ...], "argv": op-test arguments,
-            "adapters": [[alias, adapter .py, fetched source dir, env], ...] (bake-off only)}.
-Registration order is the timing order within a case, so the caller alternates it between runs.
+            "adapters": [[alias, adapter .py, fetched source dir, env], ...] (bake-off only),
+            "warm": alias measured first in every case and then ignored}.
+Registration order is the timing order within a case, so the caller alternates it between runs. At 100K the first
+kernel timed in a case (every case but a process's first) ran ~4 % slow, the ones after it agreed within 0.2 %
+(mi300-9, 2026-10-27): "warm" takes that slot.
 """
 import importlib.util
 import json
@@ -72,6 +75,9 @@ def main(path: str) -> int:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+    if spec.get("warm"):
+        first = spec["warm"]
+        tsm.REG._specs = {first: tsm.REG._specs[first], **{k: v for k, v in tsm.REG._specs.items() if k != first}}
     return tsm.main(known_candidates(spec["argv"], set(tsm.REG.names())))
 
 
