@@ -44,7 +44,7 @@ class AgentResult:
 
 
 def command(model: str, effort: str, budget_usd: float, ro_dirs: list, prompt: str = PROMPT,
-            schema: dict = ANSWER_SCHEMA, wrappers: tuple = ("./compile", "./check"),
+            schema: dict = ANSWER_SCHEMA, wrappers: tuple = ("./compile", "./check", "./bench"),
             tools: str = "Read,Edit,Write,Glob,Grep,Bash", allow: tuple = ()) -> list:
     """`wrappers` are the only shell commands allowed; `allow` pre-approves other tools (e.g. WebFetch)."""
     exe = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")

@@ -10,6 +10,9 @@ What you can do:
   instructions. It needs no GPU time; run it as often as you like.
 - `./check` runs the op's correctness suite on small and edge-case inputs (the contract says what correct means).
   It takes about a minute. Run it before you finish.
+- `./bench` times your kernel against the parent on two representative cases, one run (about a minute, GPU time
+  shared with the run, so use it for decisions, not curiosity). It is rough: run-to-run drift is a few percent.
+  Use it to choose between variants of your idea; the evaluator decides with more runs, more cases and hidden ones.
 - Read the files in the reading list: museum cards (optimized kernels from other teams, broken into techniques) and
   the knowledge base (CDNA3/CDNA4 facts and lessons from earlier attempts).
 

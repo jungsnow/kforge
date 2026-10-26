@@ -271,7 +271,7 @@ class Loop:
         shutil.copyfile(parent_dir / main, adir / f"{main.stem}.parent{main.suffix}")
         (adir / "attempt.json").write_text(json.dumps({"run": str(self.dir), "repo": str(self.repo),
                                                        "parent_dir": str(parent_dir)}))
-        for name in ("compile", "check"):
+        for name in ("compile", "check", "bench"):
             w = adir / name
             w.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m kforge.cli {name} "{adir}" "$@"\n')
             w.chmod(0o755)

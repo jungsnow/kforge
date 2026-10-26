@@ -136,6 +136,20 @@ def cmd_check(a):
     sys.exit(1 if bad else 0)
 
 
+def cmd_bench(a):
+    res = _attempt_job(Path(a.attempt).resolve(), "bench")
+    if res.get("status") != "ok":
+        print(f"bench job {res.get('status')}: {str(res.get('reason'))[:2000]}")
+        sys.exit(1)
+    if not res.get("build", {}).get("cand", {}).get("ok", True):
+        print("BUILD FAILED\n" + res["build"]["cand"].get("log", ""))
+        sys.exit(1)
+    print("Rough timing, one run, for your own exploration only (the evaluator decides with more runs and cases):")
+    for case, t in res.get("timings", {}).items():
+        r = t["runs"][0]
+        print(f"{case}: yours {r['cand_us']:.1f} us, parent {r['inc_us']:.1f} us, speedup {r['inc_us'] / r['cand_us']:.3f}x")
+
+
 # -- hosts and knowledge
 def cmd_sync(a):
     host = load_hosts(REPO)[a.host]
@@ -246,6 +260,7 @@ def parser() -> argparse.ArgumentParser:
     add("stop", cmd_flag("STOP", True), "end the loop after the attempts in flight", "run")
     add("compile", cmd_compile, "(inside an attempt) build on the GPU host, print the ISA table", "attempt")
     add("check", cmd_check, "(inside an attempt) correctness on small cases", "attempt")
+    add("bench", cmd_bench, "(inside an attempt) rough timing against the parent on two cases", "attempt")
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))
     add("report", cmd_report, "write runs/RUN/report.md (scoreboard, promotions, predictions vs results)", "run")

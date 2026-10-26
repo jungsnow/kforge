@@ -159,6 +159,14 @@ def evaluate(job) -> dict:
         return {**out, "status": "build_fail", "reason": "the candidate did not build"}
     if inc is None or not inc.ok:
         return {**out, "status": "error", "reason": "no incumbent build to compare with"}
+    if job.mode == "bench":                     # an agent's own rough timing: not a verdict, no checks
+        rows, err = harness(job, [(CAND, cand), (INC, inc)],
+                            harness_argv("time", "trace", job.cfg["isls"], job.cfg.get("bench_cases", "P8K_s20,P100k_s20"),
+                                         [CAND, INC], False), "bench")
+        if err and not rows:
+            return {**out, "status": "error", "reason": err}
+        merge(rows, 1, "visible", list(job.cases), job.cfg, out["timings"], out["checks"])
+        return {**out, "status": "ok"}
     if job.mode != "noise":
         out["checks"] = edge_suite(job, cand, inc)
         if job.mode == "quick" or not all(c["passed"] for c in out["checks"]):

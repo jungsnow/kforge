@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import gpu
 
-GPU_MODES = ("quick", "explore", "confirm", "noise", "bakeoff")
+GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff")
 RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
 
 

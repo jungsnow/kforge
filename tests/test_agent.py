@@ -12,8 +12,8 @@ def test_command_is_sandboxed(tmp_path):
     for flag in ("--restricted", "--no-session-persistence"):
         assert flag in cmd
     assert cmd[cmd.index("--permission-prompts") + 1] == "none"
-    assert cmd[cmd.index("--allowedTools") + 1:cmd.index("--allowedTools") + 3] == ["Bash(./compile:*)",
-                                                                                  "Bash(./check:*)"]
+    assert cmd[cmd.index("--allowedTools") + 1:cmd.index("--allowedTools") + 4] == ["Bash(./compile:*)", "Bash(./check:*)",
+                                                                                  "Bash(./bench:*)"]
     deny = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--add-dir")]
     assert deny == [f"Edit(/{museum.resolve()}/**)", f"Write(/{museum.resolve()}/**)"]
     assert deny[0].startswith("Edit(//")
