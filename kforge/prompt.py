@@ -62,6 +62,17 @@ def _section(title: str, body: str) -> str:
     return f"## {title}\n\n{body.strip() or '(none)'}\n"
 
 
+FLAGS = (" If you need a compiler flag, put it in `flags.txt` (allowlisted: `-O0..3`, `-funroll-loops`, "
+         "`-fno-unroll-loops`, `-ffp-contract=…`, and `-mllvm -amdgpu-…`).")
+
+
+def rules_for(op: Op, rules: str) -> str:
+    """The attempt rules with the op's own file names."""
+    main = Path(op.editable[0])
+    return rules.format(main=main.name, parent=f"{main.stem}.parent{main.suffix}",
+                        flags=FLAGS if "flags.txt" in op.editable else "")
+
+
 def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
     b = ctx.beam
     job = JOBS[b.kind].format(why="; ".join(ctx.parent_reasons) or "see its row below", idea=ctx.idea)
@@ -75,7 +86,7 @@ def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
     parts = [
         f"# Attempt {ctx.attempt_id}: {op.title}\n\nBeam **{b.name}** ({b.kind}), parent `{ctx.parent['id']}`.\n",
         _section("Your job", job),
-        _section("How attempts work", ctx.rules),
+        _section("How attempts work", rules_for(op, ctx.rules)),
         _section("The kernel contract", ctx.contract),
         _section("Where the incumbent stands", render_board(ctx.board) + "\n\nSpeed of light = the time at measured "
                  "peak HBM bandwidth or MFMA rate for the case's useful bytes or FLOPs, whichever is longer."),

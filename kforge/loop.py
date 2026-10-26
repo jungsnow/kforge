@@ -105,9 +105,14 @@ def hide(result: dict) -> dict:
     return out
 
 
-def slug(text: str, n: int = 40) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return s[:n].rstrip("-") or "change"
+def slug(text: str, n: int = 32) -> str:
+    """Directory-safe name from the first words of an idea, cut at a word boundary."""
+    out = ""
+    for w in re.sub(r"[^a-z0-9]+", " ", text.lower()).split():
+        if len(out) + len(w) + 1 > n:
+            break
+        out = f"{out}-{w}" if out else w
+    return out or "change"
 
 
 def init_run(repo: Path, run_dir: Path, cfg: RunCfg) -> None:

@@ -85,3 +85,15 @@ def test_task_never_shows_hidden_settings_and_stays_bounded(repo):
     text = build_task(op, ctx(repo, rows=rows), repo)
     assert "54321" not in text
     assert len(text) < 60_000
+
+
+def test_rules_use_the_op_file_names(repo):
+    from conftest import REPO
+    from kforge.prompt import rules_for
+    rules = (REPO / "prompts" / "attempt.md").read_text()
+    op = load_op(repo, "demo")
+    text = rules_for(op, rules)
+    assert "Edit `kernel.cu`." in text and "`kernel.parent.cu`" in text and "flags.txt" not in text
+    toy = load_op(REPO, "toy_softmax")
+    assert "Edit `kernel.py`." in rules_for(toy, rules)
+    assert "flags.txt" in rules_for(load_op(REPO, "mv5243"), rules)

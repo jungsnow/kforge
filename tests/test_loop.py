@@ -177,3 +177,9 @@ def test_loc_counts_code_not_comments():
           "int x; // trailing\n/* one-line */ int y;\n\n")
     assert loc(cu) == 4
     assert loc("# c\nimport math\n\nx = 1  # t\n", python=True) == 2
+
+
+def test_slug_cuts_at_a_word():
+    from kforge.loop import slug
+    assert slug("Compute exp once per element (list comprehension reused)") == "compute-exp-once-per-element"
+    assert slug("") == "change"

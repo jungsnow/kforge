@@ -3,14 +3,13 @@ is correct on small cases, then stop. The harness measures it afterwards on the 
 this session, and nothing you claim about speed is used.
 
 What you can do:
-- Edit `kernel.cu`. If you need a compiler flag, put it in `flags.txt` (allowlisted: `-O0..3`, `-funroll-loops`,
-  `-fno-unroll-loops`, `-ffp-contract=…`, and `-mllvm -amdgpu-…`). The evaluator reads nothing else.
-- `kernel.parent.cu` is the parent, untouched. Diff against it; copy it back if your change does not work out.
+- Edit `{main}`.{flags} The evaluator reads nothing else.
+- `{parent}` is the parent, untouched. Diff against it; copy it back if your change does not work out.
 - `./compile` builds on the GPU host and prints compiler errors, or the ISA table of your kernel next to the parent's:
   VGPR/AGPR/SGPR, spills, scratch, LDS, waves per SIMD, and counts of MFMA, LDS, global-load, waitcnt and AGPR-copy
   instructions. It needs no GPU time; run it as often as you like.
-- `./check` runs the correctness suite on small cases (rows with 0 to 2048 keys, duplicate rows, a sharp softmax, row
-  counts that are not a multiple of 8). It takes about a minute. Run it before you finish.
+- `./check` runs the op's correctness suite on small and edge-case inputs (the contract says what correct means).
+  It takes about a minute. Run it before you finish.
 - Read the files in the reading list: museum cards (optimized kernels from other teams, broken into techniques) and
   the knowledge base (CDNA3/CDNA4 facts and lessons from earlier attempts).
 
@@ -21,7 +20,7 @@ Rules:
 3. Keep the code readable: clear names, comments that say why. Every added line raises the gain a change must show
    before it is kept, and a change that removes code at equal speed is kept.
 4. Do not special-case the visible shapes or inputs. The evaluator also runs cases you cannot see.
-5. If `./compile` or `./check` fails and you cannot fix it, restore `kernel.parent.cu` and say so in your answer.
+5. If `./compile` or `./check` fails and you cannot fix it, restore `{parent}` and say so in your answer.
 6. Read the graveyard first. Those ideas failed with the evidence shown. Retry one only if you can say why the evidence
    no longer applies.
 
