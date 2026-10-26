@@ -26,13 +26,13 @@ curated = "2026-10-26, Claude curator agent"
 
 ## What it is
 DeepSeek-V4 sparse MLA in Triton for MI355X, tuned by AMD's GEAK agent: one program per (token, head block)
-gathers the token's top-k rows from an FP8 paged cache, dequantizes them in registers and runs one fp32 online
-softmax with K = V (512 wide).
+gathers top-k rows from an FP8 paged cache, dequantizes in registers and runs one fp32 online softmax, K = V.
 
 A cache row is 584 B: 448 e4m3 NoPE bytes, 64 bf16 RoPE values and 7 UE8M0 scales, one per 64 dims (`F:33-40`).
 A token reads a main scope (SWA) and on c4/c128 layers an extra compressed scope, with a valid length per row and
 a per-head attention sink (`deepseek_v4_backend_hip_radix.py:975-1061`). SGLang's DSv4 HIP backend also runs
-prefill through this decode-API kernel: every token becomes a batch row with s_q = 1 (`...hip_radix.py:1019-1024`).
+prefill through this decode-API kernel: every token becomes a batch row with s_q = 1
+(`deepseek_v4_backend_hip_radix.py:1019-1024`).
 
 PR #26208 ("[AMD] Dsv4/pr2 compressor opt", merged 2026-05-26, parent `7c0fbc8c`) touches 31 files (+8829/-149).
 For attention it adds the `nsa/triton_decode/` package (6 new files, 5,950 lines) and a `triton` branch in
@@ -48,7 +48,7 @@ MI355, AMD testing):
 - Prefill kernel against the PyTorch reference (FlashMLA `tests/ref.py`), s_q 4096, d_qk 512, s_kv 8K-64K: 9.13x at
   h_q 64 / topk 512 and 6.92x at h_q 128 / topk 1024. These are FlashMLA `sparse_prefill` shapes. PR #26208 has no
   kernel with that API, so these two numbers do not belong to a file in this commit.
-- Decode: geomean 4.94x over 26 FlashMLA decode configs (the first Triton version was 0.66x).
+- Decode against the same reference: geomean 4.94x over 26 FlashMLA decode configs (the first Triton version: 0.66x).
 - Roofline remark: some changes cut global traffic but raised VGPRs, then spilled or lost occupancy, and were slower.
 
 `F` = `.../triton_decode/triton_mla_kernels_decode_fused.py`, `O` = `..._optimized.py`, `C` = `..._common.py`,
@@ -63,7 +63,7 @@ MI355, AMD testing):
 - **Where:** `F:259-262`, `F:287-340`, `F:346-413` (loop), `F:415-494`, `F:550-551` and `F:691-739`, `O:105-126`.
 - **Evidence:** not measured alone; it is inside the blog's decode 4.94x and E2E 2.10x.
 - **Pitfalls:** "pid_h first for better cache locality" (`F:259`) assumes neighbouring program ids share a cache.
-  MI300X and MI355X send workgroups round-robin to 8 XCDs, so the head blocks of a token hit different L2s. With
+  MI300X and MI355X (SPX) send workgroups round-robin to 8 XCDs, so the head blocks of a token hit different L2s. With
   BLOCK_H < h_q, every head block gathers the same rows again.
 
 ### Gather and FP8 dequant fused; the D tile is the scale group
@@ -73,10 +73,12 @@ MI355, AMD testing):
 - **Where:** `F:350-375` (index to byte offset), `F:92-133` (scales, tile loads), `F:137-170` (dequant + QK).
 - **Evidence:** claimed by the docstring of side-branch PR #25878 (MI355X, h_q > 64, two scopes; not in this
   commit): fused no-split-K vs separate gather + attention 169 vs 194 us at 256 tokens, 2761 vs 3063 us at 4096.
-- **Pitfalls:** The bytes are bitcast as OCP e4m3 (`tl.float8e4nv`, `F:137`), but gfx942 caches hold e4m3fnuz
-  (`dsv4/quant_k_cache.py:8`). Read as OCP, every value doubles (bias 7 vs 8) and the FNUZ codes 0x7F/0xFF (+-240)
-  become NaN. #28455 (`5e6d7c16`) switched gfx942 to `tl.float8e4b8`. RoPE is read as two stride-2 byte loads and
-  re-packed (`F:123-125`, `F:172`) because the cache is viewed as uint8.
+- **Pitfalls:** The bytes are bitcast as OCP e4m3 (`tl.float8e4nv`, `F:137`), but on gfx942 both cache writers
+  store e4m3fnuz (`python/sglang/jit_kernel/triton_store_cache.py:9`,
+  `python/sglang/srt/layers/attention/dsv4/quant_k_cache.py:8`). Read as OCP,
+  every value doubles (bias 7 vs 8) and the FNUZ codes 0x7F/0xFF (+-240) become NaN. #28455 (`5e6d7c16`) switched
+  gfx942 to `tl.float8e4b8`. RoPE is read as two stride-2 byte loads and re-packed (`F:123-125`, `F:172`) because
+  the cache is viewed as uint8.
 
 ### One register tile serves as K and as V
 - **Situation:** MLA latent with K = V (DSv4's V includes the RoPE dims, d_v = 512).
@@ -118,8 +120,8 @@ MI355, AMD testing):
 - **Where:** `F:201-217`, `F:746-785`, `F:1176-1214`, `F:1921-1935`, `F:497-500`, `F:547-548`, `F:732-737`.
 - **Evidence:** claimed in code: BLOCK_H 16 is "~10% faster in CUDA graph replay" at <= 8 tokens (`F:1183-1184`).
 - **Pitfalls:** Importing `D4` creates `.triton_cache` inside the package and sets `TRITON_CACHE_DIR` for the
-  whole process (`D4:25-28`). No `waves_per_eu` or `matrix_instr_nonkdim` is set, although GEAK's own notes
-  recommend them (claimed by GEAK perf_knowledge, `operators/sparse_attention_nsa/tuning.md:28-33`).
+  whole process (`D4:25-28`). No `waves_per_eu` or `matrix_instr_nonkdim` is set; GEAK v4.2 recommends both for
+  this operator (claimed by GEAK perf_knowledge, v4.2.0 `perf_knowledge/operators/sparse_attention_nsa/tuning.md:28-33`).
 
 ## Before and after: TileLang (default) vs this kernel
 | | TileLang `dpsk_v4_fp8_attention_fwd` | Triton `triton_fp8_attention_fwd` |
@@ -133,19 +135,21 @@ MI355, AMD testing):
 
 ## Transfer to CDNA3 / CDNA4
 - **gfx950 only as merged.** Tuning, thresholds and the FP8 dialect are MI355X-only (`O:68`, `F:137`). gfx950 has
-  `mfma_f32_16x16x32_bf16` and LDS transpose reads (`ds_read_b64_tr_b16`), which make the K = V double use cheaper.
-  gfx942 has neither, so the same source probably costs more LDS traffic there (not measured).
+  `mfma_f32_16x16x32_bf16` and LDS transpose reads (`ds_read_b64_tr_b16`); gfx942 has neither, so there a K = V tile
+  needs a second layout or extra LDS reads for the PV operand. Not measured on gfx942.
 - **For MV-5243** (gfx942 HIP, bf16 [rows, 512], K = V, 64 heads, top-2048, one WG of 4 waves x 16 heads per row):
   - *Already the same:* one WG per row with all 64 heads (BLOCK_H 64 here), fused gather, no split-K at 16384
     rows, fp32 softmax. This kernel confirms the design and has nothing new to copy there.
-  - *Larger key step per trip:* 64-128 keys per loop trip (`F:209-214`) vs 16 in the HIP kernel, so 4-8x fewer
-    per-trip barriers and softmax reductions. A GEAK v4.2 learned note claims k-block 32 -> 64 gave -11.6 % on a
-    gathered MLA-latent prefill on gfx950 (`kernel_workflow/knowledge/learned/retile-to-one-program-per-query-*.md:34`).
+  - *Larger key step per trip:* 64-128 keys per loop trip (`F:209-214`) vs 16 in the HIP kernel: 4-8x fewer
+    trips, each with its barriers and softmax reductions. A GEAK v4.2.0 (`9af7c589`) learned note claims k-block
+    32 -> 64 gave -11.6 % on a gathered MLA-latent prefill on gfx950
+    (`kernel_workflow/knowledge/learned/retile-to-one-program-per-query-*.md:34`).
   - *One copy of the tile for K and V* (`F:137-193`): if the HIP kernel keeps a V^T copy per tile, removing it
-    halves LDS per tile (see `flydsl-glm5-monokernel` for a V-from-K read pattern).
-  - *Head block as an occupancy knob* (`F:771-781`): 2 WGs x 32 heads per row halves O/Q registers and LDS per WG,
-    but both halves must sit on one XCD at the same time so the second gather hits L2. A GEAK learned note measured
-    the opposite move, 16 -> 64 heads per WG, at 1.87x on gfx950 (`pack-heads-per-workgroup-*.md:30`). Experiment.
+    halves LDS per tile and makes room for the larger key step (see `flydsl-glm5-monokernel` for a V-from-K read).
+  - *Do not split heads to buy occupancy:* Triton's BLOCK_H (`F:771-781`) is a register knob. In MV-5243 the LDS
+    tile sets 1 WG per CU, and fewer heads per WG keeps the same tile and gathers every row twice. A GEAK learned
+    note measured the reverse change, 16 -> 64 heads per WG, at 1.87x on gfx950, because it removed the re-gather
+    (`kernel_workflow/knowledge/learned/pack-heads-per-workgroup-*.md:30`).
   - *Guard large pools* (`F:497-500`): buffer offsets and `num_records` are 32-bit. A pool above 2-4 GiB needs a
     64-bit base per row or global loads.
   - *Does not carry:* FP8 layout and dequant, split-K and combine, MI355X thresholds, autotune, sink.
@@ -153,10 +157,10 @@ MI355, AMD testing):
   operand must be the DSv4 FP8 layout (`F:33-40`, `F:366-375`). A bf16 pool would have to be re-encoded with 448 of
   512 dims in e4m3, read at 584 instead of 1024 B per row: faster for the wrong reason, with FP8 error in the
   output. Dims 448-511 are read as raw bf16; no RoPE math runs, so no RoPE input is needed. The only kernel that
-  takes bf16 KV (`C:103-282`, launched by `run_unified_attention`, `C:290-347`) needs a gathered
+  takes bf16 KV (`C:103-282`, launched by `run_unified_attention`, `C:290-346`) needs a gathered
   [tokens, topk, 512] buffer: 2 MiB per row at top-2048, chunked at 2 GiB (`C:529-551`). Keep
   `sglang_triton_pad576`. For an FP8-KV what-if, call
-  `sglang.srt.layers.attention.nsa.triton_decode.triton_fp8_attention_fwd` (`__init__.py:48-98`; at `08f15e76` it
+  `sglang.srt.layers.attention.nsa.triton_decode.triton_fp8_attention_fwd` (`.../triton_decode/__init__.py:48-98`; at `08f15e76` it
   is `sglang.kernels.ops.attention.nsa_triton_decode.triton_fp8_attention_fwd`, same signature, gfx942 fixed) with
   q [T, 1, 64, 512] bf16; k_cache a [blocks, block_size, 1, 584] uint8 view holding block_size x 576 B of data,
   then block_size x 8 B of scales; indices [T, 1, 2048] int32 (-1 pad, id = block * block_size + slot);

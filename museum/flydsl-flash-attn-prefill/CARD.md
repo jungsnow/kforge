@@ -22,15 +22,18 @@ curated = "2026-10-26, Claude curator agent"
 # FlyDSL flash-attention prefill: generic gfx942 bf16 path and gfx950 dual-wave
 
 ## What it is
-`flydsl_flash_attn_func` routes dense bf16/f16 attention (MHA/GQA, D = 64 or 128) to two kernels
-(`I:4-20`). The generic kernel also runs on gfx942: one CTA per (Q tile, head), 4 or 8 waves x 32 Q rows,
-`waves_per_eu = 2` (`G:10-13`, `G:49`, `G:168`, `G:526`). The DUALWAVE_SWP kernel is gfx950 only: two 4-wave
-groups in a software ping-pong (`W:4-13`, `W:104-105`). Neither does MLA or a gather. The exhibit is here for the
-gfx942 bf16 choices MV-5243 has to make (32x32x8 layout, V^T built with `v_perm`, K register prefetch) and for
-the two-group stagger skeleton.
+Dense bf16 flash attention (D 64/128) in two kernels. The generic kernel's gfx942 path uses 32x32x8 MFMA, a
+`v_perm` V^T and register K prefetch. The gfx950 kernel is a dual-wave ping-pong. It is here for the gfx942 bf16
+choices and the stagger skeleton.
 
 `G` = `kernels/attention/flash_attn_generic.py`, `U` = `kernels/attention/flash_attn_utils.py`,
 `W` = `kernels/attention/flash_attn_gfx950.py`, `I` = `kernels/attention/flash_attn_interface.py`.
+
+`flydsl_flash_attn_func` routes MHA/GQA to the two kernels (`I:4-20`). The generic kernel also runs on gfx942:
+one CTA per (Q tile, head), 4 or 8 waves x 32 Q rows, `waves_per_eu = 2` (`G:11-14`, `G:49`, `G:168`, `G:526`).
+The DUALWAVE_SWP kernel is gfx950 only: two 4-wave groups in a software ping-pong (`W:4-13`, `W:104-105`).
+Neither does MLA or a gather. MV-5243 has to make the same gfx942 bf16 choices: 32x32x8 layout, V^T built with
+`v_perm`, K register prefetch.
 
 ## Techniques
 
@@ -41,7 +44,7 @@ the two-group stagger skeleton.
   D = 128 takes 64 accumulator VGPRs. BLOCK_M is 128 (256 threads) or 256 (512 threads). With 32 or more heads,
   the auto launcher picks 256 once batch x seq_len reaches 2048 tokens on gfx942 (4096 on other arches).
 - **Where:** `U:1256-1265`, `U:1307-1316` (k8 on gfx942, k16 on gfx950), `U:3020-3029`, `U:2996-3010`, `G:289-291`,
-  `G:80`, `G:128-139`.
+  `G:81`, `G:128-139`.
 - **Evidence:** not measured.
 - **Pitfalls:** O costs 16 VGPRs per 32 dims and Q costs 2 per 8 dims. At 32 rows x 512 dims that is 256 + 128
   registers, so a D = 512 design must split dims across waves.
@@ -57,15 +60,17 @@ the two-group stagger skeleton.
 - **Pitfalls:** 16x16 shapes need two shuffle steps per reduction (compare `flydsl-mla-fwd-decode`). The causal
   path floors the max at -3e38 to avoid `inf - inf` (`U:3165-3166`).
 
-### V^T built with `v_perm` row pairs (gfx942 bf16, default on)
+### V^T built with `v_perm` row pairs (gfx942 bf16)
 - **Situation:** gfx942 has no transpose-on-read LDS instruction, but PV needs V with keys contiguous.
 - **Action:** Each thread loads 2 consecutive KV rows x 16 bf16. For each dword column, one `v_perm_b32` (selector
   `0x05040100`) merges the low halves (dim d, rows r and r+1) and one (`0x07060302`) merges the high halves (dim
   d+1). Each result is stored as 4 B into `V^T[d][r:r+2]`. The V^T row stride is BLOCK_N + 2 elements.
 - **Where:** `U:1365-1377` (enable conditions), `U:2294-2303`, `U:2702-2744`, `U:1331-1336`, `U:2983-2989` (reads).
-- **Evidence:** not measured. The fallback stores one 2 B element at a time (`U:2609-2620`).
-- **Pitfalls:** It turns off with LDS-DMA, the 3-buffer prefetch, f16, `VEC_WIDTH != 16` or multi-batch KV loads
-  (`U:1366-1377`).
+- **Evidence:** not measured. The env switch defaults to on (`U:1365`). The fallback stores one 2 B element at a
+  time (`U:2609-2620`).
+- **Pitfalls:** It turns off with LDS-DMA, the 3-buffer prefetch, f16, `VEC_WIDTH != 16`, a guarded load, or more
+  than one KV load batch (`U:1366-1377`, batch arithmetic `U:1352-1363`). That leaves it on only for D = 64 at 256
+  threads and D = 128 at 512 threads.
 
 ### Next-tile K carried in registers; V requested at the first QK MFMA
 - **Situation:** gfx942 without LDS-DMA, where global-load latency must hide behind compute.
@@ -75,7 +80,8 @@ the two-group stagger skeleton.
   `G:499-501`.
 - **Evidence:** not measured.
 - **Pitfalls:** There is one LDS K slot (`k_slot = 0`) and a barrier per tile (`G:371-387`). The VGPR ring depth is
-  1 tile.
+  1 tile. Carrying K needs `N_SUBTILES == 1` (`G:303`). The causal D = 128 "N128" path loads the current tile's K
+  instead (`G:378-381`).
 
 ### Shallow LDS-to-VGPR K prefetch pinned by `sched_group_barrier`
 - **Situation:** QK MFMAs waiting on `ds_read` latency.

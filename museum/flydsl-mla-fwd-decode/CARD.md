@@ -20,15 +20,18 @@ curated = "2026-10-26, Claude curator agent"
 # FlyDSL MLA decode, 128 heads, fp8 Q/KV (aiter HK transplant)
 
 ## What it is
-This is MLA decode with 128 query heads on one latent KV head. Rows are 576 wide (latent 512 + rope 64), K = V
-latent, the page size is 1, Q and KV are fp8, and the outputs are f32 split partials plus LSE. The kernel is a
-FlyDSL transplant of aiter's HipKittens kernels: the gfx942 path from `mi3xx_v32_fwd_decode_h128_fp8_fp8.cuh` and
-the gfx950 path from `mi35x_v32_fwd_decode_m16x8_fp8_fp8.cuh` (`D:4-16`). `kernels/attention/mla_fwd_decode.py`
-is only the launcher. It dispatches on 128 heads with fp8 Q and KV (`:72`) and reads the per-CU LDS size from
-`rocminfo` (`:19-49`, `:148`). It is in the museum as a two-arch MLA kernel: 8 waves x 16 heads share each KV tile,
-the KV gather goes straight to LDS, and waits and priorities are set by hand.
+MLA decode for 128 heads with fp8 Q/KV on gfx942 and gfx950, an aiter HipKittens transplant. 8 waves x 16 heads
+share each gathered 576-wide KV tile, loaded by LDS-DMA, with waits and priorities set by hand. It is the closest
+FlyDSL relative of MV-5243.
 
 `D` below means `kernels/attention/mla_fwd_decode_m16x8_fp8_fp8.py`.
+
+There is one latent KV head. Rows are 576 wide (latent 512 + rope 64), K = V latent, the page size is 1, and the
+outputs are f32 split partials plus LSE. The gfx942 path comes from aiter's
+`mi3xx_v32_fwd_decode_h128_fp8_fp8.cuh` and the gfx950 path from `mi35x_v32_fwd_decode_m16x8_fp8_fp8.cuh`
+(`D:4-16`). `kernels/attention/mla_fwd_decode.py` is only the launcher. It dispatches on 128 heads with fp8 Q and
+KV (`kernels/attention/mla_fwd_decode.py:72`) and reads the per-CU LDS size from `rocminfo`
+(`kernels/attention/mla_fwd_decode.py:19-49`, `:148`).
 
 ## Techniques
 
@@ -36,7 +39,7 @@ the KV gather goes straight to LDS, and waits and priorities are set by hand.
 - **Situation:** Decode with mixed KV lengths and few sequences, where a fixed grid leaves CUs idle or unbalanced.
 - **Action:** grid = number of CUs. `work_indptr` gives each CTA a range of work items. Each item (8 dwords) names
   `partial_qo_loc`, `qo_start`, `kv_start` and `kv_end`. Every item writes an f32 partial O (already divided by
-  its own l) plus `lse = log2(l)/log2e + m`.
+  its own l) plus `lse = ln(l) + m`, computed as `log2(l) / log2e + m`.
 - **Where:** `D:343-348`, `D:1548-1568`, `D:1764-1770`, `D:1788-1814`, `D:2035`.
 - **Evidence:** none published. The test runs `(batch, ctx)` configs from (1, 63) to (32, 8192) and prints us and
   TB/s, but the repo stores no results (`tests/kernels/test_mla_decode.py:66-73`, `:373-375`).
@@ -47,20 +50,14 @@ the KV gather goes straight to LDS, and waits and priorities are set by hand.
 - **Situation:** Many query heads share one KV head, so the KV bytes dominate and must be read once.
 - **Action:** BLOCK_M = 128 heads = 8 waves x 16 (`TILE_M`). Each wave keeps the Q of its 16 heads in registers
   (18 i64 packs = 36 VGPRs) and its O in registers (32 x f32x4 = 128). All waves read the same K tile and V^T
-  from LDS. With 512 threads and `OCCUPANCY = 1`, that is 2 waves per SIMD.
-- **Where:** `D:40-56`, `D:748-810` (Q packs), `D:1192` (O accumulators), `D:1446-1452` (per-wave LDS base).
+  from LDS. With 512 threads and `OCCUPANCY = 1`, that is 2 waves per SIMD. Q reaches the MFMA layout through a
+  per-wave LDS bounce: 9 passes, each one 16 B `buffer_load`, one `ds_write` and two `ds_read_b64`, with 2 loads in
+  flight.
+- **Where:** `D:40-56`, `D:713-810` (Q bounce, pipeline `D:783-802`), `D:1192` (O accumulators), `D:1446-1452`
+  (per-wave LDS base).
 - **Evidence:** not measured.
 - **Pitfalls:** At 2 waves per SIMD each wave gets at most 256 of the 512 unified VGPR/AGPR slots. LDS read
   traffic is 8x the tile bytes, because every wave reads the whole tile.
-
-### Q to registers through a per-wave LDS bounce, 3 loads in flight
-- **Situation:** Q arrives row-major, but the MFMA B operand needs a different lane layout.
-- **Action:** 9 passes of 16 rows x 64 columns. Each pass does one 16 B `buffer_load`, one 16 B `ds_write`, then
-  two `ds_read_b64` in MFMA order. Two loads stay in flight (`vmcnt(1)`), and the s_offset is folded into voffset
-  so LLVM can use immediate offsets.
-- **Where:** `D:713-810` (pipeline `D:783-802`, offset fold `D:750-754`).
-- **Evidence:** not measured.
-- **Pitfalls:** Q is loaded once per work item, so this sits on each item's start-up path.
 
 ### Direct-to-LDS gather with `buffer_load_dword ... lds`, hidden from LLVM's waitcnt pass
 - **Situation:** Gathered rows (page size 1 means one index per row) fill an LDS tile. A VGPR staging ring costs
@@ -142,7 +139,8 @@ the KV gather goes straight to LDS, and waits and priorities are set by hand.
   changing the number of reads in flight means editing the counts.
 
 ### Keep 128 accumulators out of phi nodes; peel the first and last tiles
-- **Situation:** A large register-resident O crossing runtime branches makes LLVM insert copies or spills.
+- **Situation:** A large register-resident O that crosses runtime branches becomes phi nodes, and LLVM keeps
+  extra copies of it live.
 - **Action:** Branches return only scalars and packed P. PV runs after the merge (`D:944-949`). The first tile
   uses a literal C = 0. Middle tiles run in one `scf.for` that carries O. The last tile fuses rescale, PV, 1/l and
   an LDS reshape into coalesced `dwordx4` stores. On gfx950 the output goes through the other KV buffer, so V reads
@@ -159,13 +157,14 @@ the KV gather goes straight to LDS, and waits and priorities are set by hand.
 - **Carries to gfx942:**
   - *LDS-DMA gather + inline-asm issue* (`D:458-509`). This can replace MV-5243's VGPR register ring and decouple
     prefetch depth from VGPRs. Budget: 16 KB / 256 B = 64 dword-DMA wave instructions per 16-key tile (16 per
-    wave), against 4 dwordx4 loads per thread today. The LDS layout must follow the 256 B lane-contiguous chunks.
+    wave), against 4 dwordx4 loads per thread on a register path. The LDS layout must follow the 256 B
+    lane-contiguous chunks.
   - *Slice next-tile loads between MFMAs* (`D:981-996`) and *resolve row ids 2 tiles ahead* (`D:1050-1067`).
     MV-5243's int32 global row ids play the role of `kv_page_indices` with page size 1.
   - *Register budget at 2 waves per SIMD* (`D:748-810`, `D:1192`). 128 O registers + Q fit with fp8. For bf16, Q
-    for 16 heads x 512 is 64 VGPRs, about 200 per wave in total, so 8 waves can work if no register ring is
-    needed. For 64 heads, use two 4-wave groups on alternate KV tiles, merged at row end, or split dims (see
-    `flydsl-glm5-monokernel`).
+    for 16 heads x 512 is 64 VGPRs, about 200 per wave in total, so it fits once the register ring is gone. With
+    64 heads, 8 waves means two 4-wave groups on alternate KV tiles (merged at row end) or dims split across waves
+    (see `flydsl-glm5-monokernel`).
   - *Priorities, explicit waits, O out of phi nodes, peeled last tile with an LDS-reshaped coalesced store*
     (`D:909-920`, `D:1116-1203`, `D:1213-1315`). MV-5243 writes 64 KB of bf16 output per query row.
 - **Does not transfer:** fp8 Q, KV and P (MV-5243 keeps bf16 and fp32 softmax); `ds_read_b64_tr_b8` and the V3

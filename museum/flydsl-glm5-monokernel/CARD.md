@@ -25,14 +25,17 @@ curated = "2026-10-26, Claude curator agent"
 # FlyDSL GLM-5 indexed decode monokernel
 
 ## What it is
-One persistent launch runs a whole GLM-5 decoder layer for one TP8 rank (8 local heads, decode batch S of 1, 2, 4
-or 8): 256 CTAs x 512 threads, one CTA per MI355X CU (`kernels/monokernel/glm/kernel.py:4-21`, `:2460`;
-`kernels/monokernel/layout.py:17-20`; `kernels/monokernel/config.py:263`). Stage order: qkv_a, q_norm, cache,
-q_b (+ index_q), uk, index_score, index_select, split, uv (merge + W_UV), o (+ TP8 reduce), router, ug, down
-(+ TP8 reduce) (`kernels/monokernel/glm/layout.py:138-170`). The sparse-MLA "split" stage gathers the 2048
-selected latent rows and runs one split softmax per 64-key chunk. Each consumer W_UV task does the merge itself.
-The kernel is gfx950 only (`tests/kernels/test_glm5_monokernel.py:29-30`). It is in the museum for its gather,
-split and merge design and for its cross-CTA hand-off protocol.
+One persistent gfx950 launch runs a whole GLM-5 decoder layer for a TP8 rank (8 heads, batch 1-8): indexer,
+exact top-2048, a sparse-MLA split softmax with the merge fused into W_UV, then MoE. It is here for its gather,
+split and merge design and its mailbox hand-offs.
+
+The grid is 256 CTAs x 512 threads, one CTA per MI355X CU (`kernels/monokernel/glm/kernel.py:4-21`, `:2460`;
+`kernels/monokernel/layout.py:17-20`). Supported batch sizes are 1, 2, 4 and 8
+(`kernels/monokernel/config.py:263`). Stage order: qkv_a, q_norm, cache, q_b (+ index_q), uk, index_score,
+index_select, split, uv (merge + W_UV), o (+ TP8 reduce), router, ug, down (+ TP8 reduce)
+(`kernels/monokernel/glm/layout.py:138-170`). The split stage gathers the 2048 selected latent rows and runs one
+softmax per 64-key chunk. Each consumer W_UV task does the merge itself. The kernel is gfx950 only
+(`tests/kernels/test_glm5_monokernel.py:29-30`).
 
 `K` below means `kernels/monokernel/glm/kernel.py`.
 
@@ -53,7 +56,7 @@ split and merge design and for its cross-CTA hand-off protocol.
 ### Tagged-pair mailboxes instead of flags and fences
 - **Situation:** A producer CTA (or peer GPU) hands 32-bit values to consumers inside one launch.
 - **Action:** The producer stores each value next to the launch epoch `tag = step * LAYER_SLOTS + layer + 1`, as
-  `(value, tag)` with an 8- or 16-byte `sc1` store. The consumer polls a batch of pairs until every tag matches.
+  `(value, tag)` with an 8- or 16-byte `sc1` store (`sc0 sc1` across GPUs). The consumer polls a batch of pairs until every tag matches.
   Batches are capped at `POLL_MAX = 12` to bound live registers. The kernel has only two fences, both around the
   untagged int32 index list (release, then flag, then acquire).
 - **Where:** `K:27-31`, `K:303-308`, `K:351-369` (put), `K:383-423` (poll), `K:1419-1425` and `K:1440-1446`
@@ -67,9 +70,9 @@ split and merge design and for its cross-CTA hand-off protocol.
 ### Sparse gather: one wave instruction per 1 KB latent row, issued before the dependency wait
 - **Situation:** Each split gathers 64 (S <= 4) or 32 (S = 8) rows selected by top-k from a bf16 KV cache
   (latent 512 + rope 64).
-- **Action:** Lanes of wave 0 load one index each into LDS. If `kv_len <= topk`, position = index. Each wave then
-  copies its 8 rows: one 16 B-per-lane `buffer_load` per 1 KB latent row, plus 32 lanes x 4 B for the 128 B rope
-  row, written to LDS through registers. These loads are issued before the wait for q. Rows that this launch
+- **Action:** Lanes of wave 0 load one index each into LDS. If `kv_len <= topk`, the index is the key position.
+  Each wave then copies its 8 rows (4 at S = 8): one 16 B-per-lane `buffer_load` per 1 KB latent row, plus
+  32 lanes x 4 B for the 128 B rope row, written to LDS through registers. These loads are issued before the wait for q. Rows that this launch
   appended are patched from the cache task's mailboxes.
 - **Where:** `K:1434-1466` (indices), `K:1468-1477` (gather), `K:1499-1501` (before the wait), `K:1479-1491`
   (patch), `kernels/monokernel/glm/layout.py:52-55` (keys per task).
@@ -133,7 +136,7 @@ split and merge design and for its cross-CTA hand-off protocol.
 - **Pitfalls:** The arena is larger than gfx942's 64 KB. The static assert only checks 128 KiB (`K:220`).
 
 ### Exact radix top-2048 inside one CTA
-- **Situation:** Indexer top-k over at most `index_max_seq` scores, where a separate sort launch is too slow.
+- **Situation:** Indexer top-k over at most `index_max_seq` scores, inside the same launch as its consumer.
 - **Action:** One CTA per sample maps fp32 scores to order-preserving uint32 keys and builds 8-bit histograms with
   LDS atomics, in 4 passes. A wave-scan picks the threshold digit. Then it compacts the `>` and `==` threshold
   items with scans and publishes `indices_ready`.
@@ -145,8 +148,8 @@ split and merge design and for its cross-CTA hand-off protocol.
 ## Transfer to CDNA3 / CDNA4
 - **gfx950 only as written.** The kernel needs `mfma_f32_16x16x32_bf16`, `v_permlane16/32_swap`
   (`kernels/monokernel/ops.py:124-136`), `cvt_scalef32_pk_bf16_fp8` (`kernels/monokernel/ops.py:154-163`), the
-  scaled f8f6f4 MFMA (`K:581`) and about 93 KiB of LDS. gfx942 has 64 KB of LDS and only 16x16x16 / 32x32x8 bf16
-  MFMA, so do not port the monokernel itself.
+  scaled f8f6f4 MFMA (`K:581`) and about 93 KiB of LDS. gfx942 has 64 KB of LDS, and its widest bf16 MFMAs are
+  16x16x16 and 32x32x8, so do not port the monokernel itself.
 - **For MV-5243 (gfx942 sparse-MLA prefill, 64 heads, bf16, K = V):**
   - *V from the K tile* (`K:1587-1607`). This removes the 16 KB V^T copy per 16-key tile. That halves LDS per
     tile, so 64 KB holds 4 K tiles, not 2 (K + V^T) pairs: a deeper ring or two wave groups. On 16x16x16 a lane
