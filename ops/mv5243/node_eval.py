@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from kforge.node import hipext
+from kforge.node.fetch import fetch
 
 HERE = Path(__file__).resolve().parent
 CAND, INC = "kf_cand", "kf_inc"
@@ -102,12 +103,12 @@ def _env(job) -> dict:
     return env
 
 
-def harness(job, modules: list, argv: list, tag: str) -> tuple:
+def harness(job, modules: list, argv: list, tag: str, adapters: list = ()) -> tuple:
     """One op-test process. modules: [(alias, Built)] in registration order. Returns (rows, error text)."""
     d = job.work / tag
     d.mkdir(parents=True, exist_ok=True)
     spec = {"optests": job.cfg["optests"], "modules": [[a, b.name, b.so] for a, b in modules],
-            "argv": argv + ["--out", str(d), "--tag", tag]}
+            "adapters": list(adapters), "argv": argv + ["--out", str(d), "--tag", tag]}
     (d / "spec.json").write_text(json.dumps(spec, indent=1))
     try:
         p = subprocess.run([sys.executable, str(HERE / "node_harness.py"), str(d / "spec.json")],
@@ -140,6 +141,8 @@ def edge_suite(job, cand, inc) -> list:
 
 # -- modes -------------------------------------------------------------------------------------------------------------
 def evaluate(job) -> dict:
+    if job.mode == "bakeoff":
+        return bakeoff(job)
     cand = build(job, job.cand)
     out = {"build": {"cand": built_info(cand)}, "checks": [], "timings": {}, "identity": {"ok": True, "detail": ""}}
     has_inc = (job.inc / "kernel.cu").exists()
@@ -197,3 +200,39 @@ def measure(job, cand, inc) -> dict:
             elif bad := merge(rows, 0, "hidden", [], cfg, {}, checks):
                 return {"status": "error", "reason": bad, "timings": timings, "checks": checks}
     return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+
+
+def bakeoff(job) -> dict:
+    """Every vendor in job.extra["vendors"] (ops/mv5243/vendors.toml) through the same op-test, repeated runs."""
+    modules, adapters, names, status = [], [], [], {}
+    for v in job.extra.get("vendors", []):
+        if v["kind"] == "builtin":
+            names.append(v["name"])
+        elif v["kind"] == "checkpoint":
+            b = build(job, HERE / v["path"])
+            status[v["name"]] = "ok" if b.ok else f"build failed: {b.log[-300:]}"
+            if b.ok:
+                modules.append((v["name"], b))
+                names.append(v["name"])
+        elif v["kind"] == "source":
+            for ref in v["refs"]:
+                alias = f"{v['name']}@{ref[:7]}"
+                try:
+                    src = fetch(v["repo"], ref, v["paths"], job.cache / "vendors")
+                except Exception as e:  # noqa: BLE001 - one unreachable repo must not cancel the bake-off
+                    status[alias] = f"fetch failed: {type(e).__name__}: {str(e)[:300]}"
+                    continue
+                adapters.append([alias, str(HERE / "adapters" / f"{v['adapter']}.py"), str(src), v.get("env", {})])
+                names.append(alias)
+    window = job.extra.get("window", "both")
+    rows, errors = [], []
+    for r in range(job.repeats):
+        got, err = harness(job, modules, harness_argv("time", window, job.cfg["isls"], "all", names, r == 0),
+                           f"bakeoff-r{r}", adapters)
+        rows += [dict(x, run=r) for x in got]
+        if err:
+            errors.append(f"run {r}: {err[-600:]}")
+    keep = ("case", "candidate", "status", "us", "head_cos_diff_max", "err_ratio", "cos_diff", "notes", "flops_model",
+            "bytes_model", "run")
+    return {"status": "ok" if rows else "error", "reason": "; ".join(errors), "vendor_status": status,
+            "rows": [{k: x.get(k) for k in keep} for x in rows]}

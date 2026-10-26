@@ -1,0 +1,59 @@
+# Vendor kernels for the MV-5243 bake-off (`kforge harvest mv5243 --host <host>`).
+#
+# kind = "builtin":    a candidate Phuc's op-test already registers (the image's pinned libraries, or upstream files
+#                      vendored into the op-test); `name` is its registry name.
+# kind = "checkpoint": one of our checkpoints, built like a kforge candidate.
+# kind = "source":     a file from a vendor repo at one or more commits, fetched on the GPU host and registered by
+#                      the adapter (ops/mv5243/adapters/<adapter>.py); one candidate per ref, named <name>@<ref[:7]>.
+#                      `env` is set while the adapter loads the source (e.g. to switch autotuning on).
+# Not listed because they cannot run on gfx942: aiter OPUS sparse prefill (gfx950/gfx1250 only), aiter asm MLA (no
+# bf16 gqa-64 kernel), the GEAK-tuned SGLang Triton kernel (fp8 DeepSeek-V4 cache layout); see the museum cards.
+
+[[vendor]]
+name = "vllm_ragged_kernel"
+kind = "builtin"
+note = "production: vLLM ced6857a ragged Triton kernel"
+
+[[vendor]]
+name = "vllm_up_ragged"
+kind = "builtin"
+note = "vLLM f46021a7, output written in place"
+
+[[vendor]]
+name = "aiter_pa_prefill_sparse"
+kind = "builtin"
+note = "aiter 2e38b240 Triton, runtime autotune (unstable: 387 vs 504 us across runs at the decode trace config)"
+
+[[vendor]]
+name = "aiter_sparse_mla_fwd"
+kind = "builtin"
+note = "aiter 2ae52469 Gluon (kernel files equal aiter main 90596736)"
+
+[[vendor]]
+name = "sglang_triton_pad576"
+kind = "builtin"
+note = "SGLang 08f15e76 Triton; needs a 576-wide KV entry (+12.5 % bytes), not drop-in"
+
+[[vendor]]
+name = "kforge_ckpt00"
+kind = "checkpoint"
+path = "checkpoints/00-e04f7d91"
+
+[[vendor]]
+name = "aiter_main_default"
+kind = "source"
+repo = "https://github.com/ROCm/aiter"
+refs = ["90596736129ccc0bcf720686cf202067a11f110d"]
+paths = ["aiter/ops/triton/_triton_kernels/attention/sparse_attention_dsv4.py"]
+adapter = "aiter_sparse_prefill"
+note = "aiter main: USE_EXP2 / EVEN_H / EVEN_D, autotune off by default (#5590), so its first config"
+
+[[vendor]]
+name = "aiter_main_autotune"
+kind = "source"
+repo = "https://github.com/ROCm/aiter"
+refs = ["90596736129ccc0bcf720686cf202067a11f110d"]
+paths = ["aiter/ops/triton/_triton_kernels/attention/sparse_attention_dsv4.py"]
+adapter = "aiter_sparse_prefill"
+env = { SPARSE_ATTENTION_DSV4_TRITON_AUTOTUNE = "1" }
+note = "same kernel, 48-config autotune at T = 16384 (outside the timed region)"

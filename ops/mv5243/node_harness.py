@@ -1,12 +1,15 @@
 """One run of Phuc's sparse-MLA op-test with kforge builds registered as candidates. Runs in its own process:
     python node_harness.py spec.json       (cwd = the op-test's optests/ directory)
 
-spec.json: {"optests": dir, "modules": [[alias, module name, .so path], ...], "argv": op-test arguments}.
+spec.json: {"optests": dir, "modules": [[alias, module name, .so path], ...], "argv": op-test arguments,
+            "adapters": [[alias, adapter .py, fetched source dir, env], ...] (bake-off only)}.
 Registration order is the timing order within a case, so the caller alternates it between runs.
 """
 import importlib.util
 import json
+import os
 import sys
+from pathlib import Path
 
 
 def load(name: str, so: str):
@@ -39,7 +42,33 @@ def main(path: str) -> int:
 
     for alias, name, so in spec["modules"]:
         register(tsm, alias, load(name, so), so)
-    return tsm.main(spec["argv"])
+    for alias, adapter, src, env in spec.get("adapters", []):
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)                    # some sources read their switches at import (autotune)
+        try:
+            load(f"kf_adapter_{alias}", adapter).register(tsm, Path(src), alias)
+        except Exception as e:  # noqa: BLE001 - a broken adapter is an unavailable row, not a lost bake-off
+            tsm.REG.unavailable(alias, f"adapter failed: {type(e).__name__}: {str(e)[:300]}", doc=adapter,
+                                lib="vendor", src=src, family=tsm.FAMILY)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    return tsm.main(known_candidates(spec["argv"], set(tsm.REG.names())))
+
+
+def known_candidates(argv: list, known: set) -> list:
+    """Drop --candidates names this op-test copy does not register: the op-test would reject the whole list."""
+    if "--candidates" not in argv:
+        return argv
+    i = argv.index("--candidates") + 1
+    wanted = argv[i].split(",")
+    missing = [n for n in wanted if n not in known and not any(ch in n for ch in "*?[")]
+    if missing:
+        print(f"[kforge] not registered in this op-test, skipped: {missing}", file=sys.stderr)
+    return argv[:i] + [",".join(n for n in wanted if n not in missing)] + argv[i + 1:]
 
 
 if __name__ == "__main__":

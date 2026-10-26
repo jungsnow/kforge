@@ -9,7 +9,7 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 
-from . import evaluate, inbox, knowledge, museum
+from . import evaluate, harvest, inbox, knowledge, museum, publish, report
 from .config import Beam, RunCfg, load_hosts, load_op
 from .loop import Loop, init_run
 from .node import isa
@@ -147,6 +147,25 @@ def cmd_sync(a):
         print(f"{op}: evaluator {remote.strip()} (local {local}) {'OK' if remote.strip() == local else 'MISMATCH'}")
 
 
+def cmd_report(a):
+    print(report.write(run_dir(a.run)))
+
+
+def cmd_publish(a):
+    print(publish.publish(REPO, run_dir(a.run), a.checkpoint))
+
+
+def cmd_repro(a):
+    ckpt = Path(a.checkpoint).resolve()
+    op = load_op(REPO, ckpt.parents[1].name)
+    md = publish.repro(REPO, op, load_hosts(REPO)[a.host], ckpt, Path(a.against) if a.against else None, a.repeats)
+    print(md.read_text())
+
+
+def cmd_harvest(a):
+    print(harvest.run(REPO, load_op(REPO, a.op), load_hosts(REPO)[a.host], a.repeats, a.window).read_text())
+
+
 def cmd_museum_index(a):
     print(museum.write_index(REPO))
 
@@ -187,6 +206,15 @@ def parser() -> argparse.ArgumentParser:
     add("check", cmd_check, "(inside an attempt) correctness on small cases", "attempt")
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))
+    add("report", cmd_report, "write runs/RUN/report.md (scoreboard, promotions, predictions vs results)", "run")
+    add("publish", cmd_publish, "copy a run checkpoint into ops/<op>/checkpoints with README, diff, repro.sh", "run",
+        "checkpoint")
+    add("repro", cmd_repro, "re-measure a checkpoint (confirm stage) against its predecessor", "checkpoint",
+        (("--host",), {"required": True}), (("--against",), {"default": None}),
+        (("--repeats",), {"type": int, "default": 5}))
+    add("harvest", cmd_harvest, "vendor bake-off from ops/<op>/vendors.toml; writes a leaderboard", "op",
+        (("--host",), {"required": True}), (("--repeats",), {"type": int, "default": 3}),
+        (("--window",), {"default": "both", "choices": ("trace", "sweep", "both")}))
     add("museum-index", cmd_museum_index, "regenerate museum/INDEX.md and index.json")
     add("knowledge-fetch", cmd_knowledge_fetch, "fetch the pinned external corpora into third_party/")
     return ap

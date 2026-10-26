@@ -43,10 +43,10 @@ def ensure_package(repo: Path, host: Host, t: Transport) -> str:
     return d
 
 
-def job_spec(op: Op, host: Host, job_id: str, mode: str, cases: list, repeats: int) -> dict:
+def job_spec(op: Op, host: Host, job_id: str, mode: str, cases: list, repeats: int, extra: dict | None = None) -> dict:
     spec = {"id": job_id, "mode": mode, "op": op.name, "arch": op.arch, "gpu": host.gpu, "cases": cases,
             "repeats": repeats, "cfg": {**op.node, **host.ops.get(op.name, {})}, "cache": f"{host.workdir}/cache",
-            "gate": host.gate}
+            "gate": host.gate, "extra": extra or {}}
     if mode in ("confirm", "noise"):
         spec["confirm"] = op.confirm
     return spec
@@ -58,14 +58,14 @@ def _editable(src_dir: Path, op: Op) -> dict:
 
 def submit(repo: Path, op: Op, host: Host, job_id: str, mode: str, cand_dir: Path, inc_dir: Path | None,
            out_dir: Path, cases: list, repeats: int, poll_s: float = 10, timeout_s: float = 4 * 3600,
-           transport: Transport | None = None) -> dict:
+           transport: Transport | None = None, extra: dict | None = None) -> dict:
     """Run one node job; returns the node's result dict, or a status error/invalid dict. Never raises on the
     remote side failing: an unusable result is an inconclusive verdict, not a crash of the loop."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     t = transport or make_transport(host)
     local_sha = evaluator_sha(repo, op.name)
-    spec = job_spec(op, host, job_id, mode, cases, repeats)
+    spec = job_spec(op, host, job_id, mode, cases, repeats, extra)
     (out_dir / "job.json").write_text(json.dumps(spec, indent=1))
     try:
         pkg = ensure_package(repo, host, t)

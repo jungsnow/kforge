@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import gpu
 
-GPU_MODES = ("quick", "explore", "confirm", "noise", "bakeoff", "selftest")
+GPU_MODES = ("quick", "explore", "confirm", "noise", "bakeoff")
 RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
 
 
@@ -49,6 +49,7 @@ class Job:
     repeats: int = 1
     cfg: dict = field(default_factory=dict)       # op [node] + host per-op settings
     confirm: dict = field(default_factory=dict)   # hidden settings, confirm mode only
+    extra: dict = field(default_factory=dict)     # mode-specific inputs (the bake-off's vendor list)
 
     @property
     def cand(self) -> Path:
@@ -95,7 +96,7 @@ def run(job_dir: Path, root: Path) -> dict:
     job = Job(id=spec["id"], mode=spec["mode"], op=spec["op"], arch=spec.get("arch", "gfx942"), root=root,
               dir=job_dir, cache=Path(spec.get("cache") or root.parent / "cache"), gpu=int(spec.get("gpu", 0)),
               cases=spec.get("cases", []), repeats=int(spec.get("repeats", 1)), cfg=spec.get("cfg", {}),
-              confirm=spec.get("confirm", {}))
+              confirm=spec.get("confirm", {}), extra=spec.get("extra", {}))
     res = {"job": job.id, "mode": job.mode, "evaluator_sha": evaluator_sha(root, job.op), "status": "error",
            "started": _now()}
     gate = spec.get("gate", True) and job.mode in GPU_MODES
