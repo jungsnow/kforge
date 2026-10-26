@@ -66,7 +66,7 @@ node side: the pod's Python with torch + aiter + Phuc's MV-5181 op-test; ROCm ll
 ### Task 2: Decision logic (`kforge/decide.py`)
 
 **Interfaces — Consumes:** `Gates`. **Produces:** `Verdict(verdict, objective, per_case: dict, reasons: list, promote: bool)`;
-`decide(result: dict, gates: Gates, noise: dict[str, float], dlines: int, stage: str) -> Verdict`;
+`decide(result: dict, gates: Gates, noise: dict[str, float] | None, dlines: int) -> Verdict` (`Verdict.promote` is a property);
 `speedups(timings) -> dict[case, list[float]]`; `geomean(xs)`; `median(xs)`.
 
 Result contract (node → Mac): `status`, `build.cand.ok`, `identity.ok`, `checks: [{case, set, passed, head_cos_diff_max}]`,

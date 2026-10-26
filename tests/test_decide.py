@@ -1,0 +1,97 @@
+import pytest
+
+from kforge.config import Gates
+from kforge.decide import decide, geomean, median
+
+G = Gates(max_head_cos_diff=1e-5)
+
+
+def res(cases, status="ok", checks=None, identity=True):
+    """cases: {name: (target, [(cand_us, inc_us), ...], floor_us)}."""
+    return {
+        "status": status,
+        "build": {"cand": {"ok": status != "build_fail"}},
+        "identity": {"ok": identity, "detail": "" if identity else "launched aten::fill_"},
+        "checks": checks if checks is not None else [{"case": c, "set": "visible", "passed": True,
+                                                       "head_cos_diff_max": 2e-6} for c in cases],
+        "timings": {c: {"target": t, "floor_us": f, "runs": [{"cand_us": a, "inc_us": b} for a, b in runs]}
+                    for c, (t, runs, f) in cases.items()},
+    }
+
+
+def gain(pct, n=3, base=100.0):
+    return [(base / (1 + pct), base)] * n
+
+
+WIN = {"A": (True, gain(0.03), 10.0), "B": (True, gain(0.03), 10.0), "C": (False, gain(0.0), 10.0)}
+
+
+def test_helpers():
+    assert median([3, 1, 2]) == 2
+    assert median([1, 2, 3, 4]) == 2.5
+    assert geomean([1.0, 4.0]) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("status,verdict", [
+    ("build_fail", "build_fail"), ("gpu_busy", "inconclusive"), ("contaminated", "inconclusive"),
+    ("error", "inconclusive"), ("invalid", "invalid"),
+])
+def test_non_ok_status(status, verdict):
+    assert decide(res(WIN, status=status), G).verdict == verdict
+
+
+def test_identity_and_checks_gate_before_timing():
+    assert decide(res(WIN, identity=False), G).verdict == "invalid"
+    bad = [{"case": "A", "set": "hidden", "passed": False, "head_cos_diff_max": None, "note": "err_ratio 0.2"}]
+    v = decide(res(WIN, checks=bad), G)
+    assert v.verdict == "check_fail" and "A" in v.reasons[0]
+    loose = [{"case": "A", "set": "visible", "passed": True, "head_cos_diff_max": 3e-5}]
+    assert decide(res(WIN, checks=loose), G).verdict == "check_fail"
+
+
+def test_missing_target_timing_is_inconclusive():
+    cases = dict(WIN, B=(True, [], 10.0))
+    assert decide(res(cases), G).verdict == "inconclusive"
+
+
+def test_physics_floor_and_huge_gain_are_suspicious():
+    assert decide(res(dict(WIN, A=(True, gain(0.03), 99.0))), G).verdict == "suspicious"
+    assert decide(res({"A": (True, gain(1.5), 1.0)}), G).verdict == "suspicious"
+
+
+def test_win_and_objective():
+    v = decide(res(WIN), G)
+    assert v.verdict == "win" and v.promote
+    assert v.objective == pytest.approx(0.03)
+    assert v.per_case["C"] == pytest.approx(1.0)
+
+
+def test_complexity_bar_turns_win_into_near_miss():
+    v = decide(res(WIN), G, dlines=80)
+    assert v.verdict == "near_miss" and not v.promote
+    assert any("complex" in r for r in v.reasons)
+
+
+def test_simpler_is_promoted():
+    flat = {"A": (True, gain(0.0), 10.0), "B": (True, gain(0.001), 10.0)}
+    v = decide(res(flat), G, dlines=-30)
+    assert v.verdict == "simpler" and v.promote
+
+
+def test_regress_and_mixed():
+    mixed = dict(WIN, C=(False, gain(-0.04), 10.0))
+    assert decide(res(mixed), G).verdict == "near_miss"
+    flat_bad = {"A": (True, gain(0.0), 10.0), "C": (False, gain(-0.04), 10.0)}
+    assert decide(res(flat_bad), G).verdict == "regress"
+
+
+def test_runs_must_agree_on_direction():
+    runs = [(100 / 1.05, 100.0), (100 / 1.04, 100.0), (100 / 0.99, 100.0)]
+    v = decide(res({"A": (True, runs, 10.0)}), G)
+    assert v.verdict == "near_miss"
+    assert any("disagree" in r for r in v.reasons)
+
+
+def test_neutral_and_noise_raises_the_bar():
+    assert decide(res({"A": (True, gain(0.004), 10.0)}), G).verdict == "neutral"
+    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.02}).verdict == "neutral"
