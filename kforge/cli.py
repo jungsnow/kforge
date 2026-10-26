@@ -1,0 +1,201 @@
+"""kforge command line. Run `kforge -h` for the list; the README walks through a run."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+from . import evaluate, inbox, knowledge, museum
+from .config import Beam, RunCfg, load_hosts, load_op
+from .loop import Loop, init_run
+from .node import isa
+from .prompt import render_board
+from .transport import make_transport
+
+REPO = Path(os.environ.get("KFORGE_REPO") or Path(__file__).resolve().parents[1])
+DEFAULT_BEAMS = [Beam("exploit", "exploit", 2, "small focused changes to the incumbent"),
+                 Beam("near-miss", "near_miss", 1, "finish what a near-miss started")]
+
+
+def run_dir(name: str) -> Path:
+    d = REPO / "runs" / name
+    if not (d / "run.toml").exists():
+        sys.exit(f"no run {name!r} (expected {d}/run.toml); create it with `kforge init-run`")
+    return d
+
+
+def op_beams(op: str) -> list:
+    path = REPO / "ops" / op / "beams.toml"
+    if not path.exists():
+        return DEFAULT_BEAMS
+    with open(path, "rb") as f:
+        return [Beam(b["name"], b["kind"], b.get("weight", 1), b.get("brief", ""), tuple(b.get("tags", ())))
+                for b in tomllib.load(f)["beams"]]
+
+
+# -- runs
+def cmd_init_run(a):
+    load_op(REPO, a.op)
+    load_hosts(REPO)[a.host]
+    cfg = RunCfg(name=a.run, op=a.op, host=a.host, beams=op_beams(a.op), model=a.model, effort=a.effort,
+                 budget_usd=a.budget, parallel=a.parallel)
+    init_run(REPO, REPO / "runs" / a.run, cfg)
+    print(f"created runs/{a.run}/run.toml (edit beams there; it is re-read before every attempt)")
+
+
+def cmd_run(a):
+    Loop(REPO, run_dir(a.run)).run(a.attempts)
+
+
+def cmd_noise(a):
+    print(json.dumps(Loop(REPO, run_dir(a.run)).calibrate(), indent=1))
+
+
+def cmd_status(a):
+    d = run_dir(a.run)
+    loop = Loop(REPO, d)
+    st, rows = loop.ledger.state(), loop.ledger.rows()
+    inc = st["incumbent"]
+    print(f"run {a.run}: op {loop.cfg.op} on {loop.cfg.host}; incumbent {inc['id']} ({inc['dir']})")
+    print(render_board(inc.get("board", [])))
+    print(f"\n{len(rows)} attempts, {st['promotions']} promotions, {st['since_promotion']} since the last one; "
+          f"verdicts {dict(Counter(r['verdict'] for r in rows))}; cost ${sum(r.get('cost_usd') or 0 for r in rows):.2f}")
+    flags = [f for f in ("PAUSE", "STOP") if (d / f).exists()]
+    pending = [i for i in inbox.items(d) if i.kind != "note" and i.id not in st["inbox_done"]]
+    print(f"flags: {flags or 'none'}; inbox pending: {len(pending)}; loop running: {(d / 'loop.pid').exists()}")
+    tsv = d / "results.tsv"
+    if tsv.exists():
+        print("\n" + "\n".join(tsv.read_text().splitlines()[-a.last - 1:]))
+
+
+def cmd_inbox(kind):
+    def go(a):
+        d = run_dir(a.run)
+        p = inbox.add(d, kind, " ".join(a.text) if isinstance(a.text, list) else (a.text or ""),
+                      Path(a.file) if getattr(a, "file", None) else None)
+        print(f"queued {kind}: {p.name}")
+    return go
+
+
+def cmd_flag(name, present):
+    def go(a):
+        f = run_dir(a.run) / name
+        if present:
+            f.touch()
+        else:
+            f.unlink(missing_ok=True)
+        print(f"{name} {'set' if present else 'cleared'} for {a.run}")
+    return go
+
+
+# -- the attempt wrappers (./compile and ./check inside an attempt directory)
+def _attempt_job(adir: Path, mode: str) -> dict:
+    meta = json.loads((adir / "attempt.json").read_text())
+    loop = Loop(Path(meta["repo"]), Path(meta["run"]))
+    host = load_hosts(Path(meta["repo"]))[loop.cfg.host]
+    n = len(list((adir / "eval").glob(f"{mode}-*"))) if (adir / "eval").exists() else 0
+    out = adir / "eval" / f"{mode}-{n}"
+    job = f"{Path(meta['run']).name}-{adir.name}-{mode}{n}"
+    return evaluate.submit(Path(meta["repo"]), loop.op, host, job, mode, adir, Path(meta["parent_dir"]), out, [], 1,
+                           poll_s=5)
+
+
+def cmd_compile(a):
+    res = _attempt_job(Path(a.attempt).resolve(), "compile")
+    b = res.get("build", {})
+    if res.get("status") not in ("ok", "build_fail"):
+        sys.exit(f"compile job {res.get('status')}: {str(res.get('reason'))[:2000]}")
+    if not b.get("cand", {}).get("ok"):
+        print("BUILD FAILED\n" + (b.get("cand", {}).get("log") or res.get("reason") or ""))
+        sys.exit(1)
+    print("Your kernel:\n" + isa.table(b["cand"].get("resources", {})))
+    if b.get("inc", {}).get("resources"):
+        print("\nParent:\n" + isa.table(b["inc"]["resources"]))
+
+
+def cmd_check(a):
+    res = _attempt_job(Path(a.attempt).resolve(), "quick")
+    if res.get("status") != "ok":
+        print(f"check job {res.get('status')}: {str(res.get('reason'))[:3000]}")
+        sys.exit(1)
+    if not res.get("build", {}).get("cand", {}).get("ok", True):
+        print("BUILD FAILED\n" + res["build"]["cand"].get("log", ""))
+        sys.exit(1)
+    bad = 0
+    for k in res.get("checks", []):
+        bad += not k.get("passed")
+        hd = k.get("head_cos_diff_max")
+        print(f"{'PASS' if k.get('passed') else 'FAIL'} {k['case']}: {k.get('note', '')}"
+              + (f" head_cos_diff_max {hd:.2e}" if hd is not None else ""))
+    print("ALL PASS" if not bad else f"{bad} FAILED")
+    sys.exit(1 if bad else 0)
+
+
+# -- hosts and knowledge
+def cmd_sync(a):
+    host = load_hosts(REPO)[a.host]
+    t = make_transport(host)
+    pkg = evaluate.ensure_package(REPO, host, t)
+    print(f"package at {host.name}:{pkg}")
+    for op in a.op or []:
+        remote = t.check(f"{host.env + '; ' if host.env else ''}cd {pkg} && {host.python} -m kforge.node sha {op}")
+        local = evaluate.evaluator_sha(REPO, op)
+        print(f"{op}: evaluator {remote.strip()} (local {local}) {'OK' if remote.strip() == local else 'MISMATCH'}")
+
+
+def cmd_museum_index(a):
+    print(museum.write_index(REPO))
+
+
+def cmd_knowledge_fetch(a):
+    print("fetched:", ", ".join(knowledge.fetch(REPO)) or "nothing (no sources.toml entries)")
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="kforge", description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name, fn, help_, *args):
+        p = sub.add_parser(name, help=help_)
+        for spec in args:
+            names, kw = spec if isinstance(spec, tuple) else ((spec,), {})
+            p.add_argument(*names, **kw)
+        p.set_defaults(fn=fn)
+        return p
+
+    add("init-run", cmd_init_run, "create runs/RUN from an op and a host", "run",
+        (("--op",), {"required": True}), (("--host",), {"required": True}), (("--model",), {"default": "opus"}),
+        (("--effort",), {"default": "high"}), (("--budget",), {"type": float, "default": 5.0}),
+        (("--parallel",), {"type": int, "default": 1}))
+    add("run", cmd_run, "run the loop", "run", (("--attempts",), {"type": int, "default": None}))
+    add("status", cmd_status, "scoreboard, verdict counts, recent attempts", "run",
+        (("--last",), {"type": int, "default": 10}))
+    add("noise", cmd_noise, "A/A calibration of the incumbent (noise per case, scoreboard)", "run")
+    add("idea", cmd_inbox("idea"), "queue one human-beam attempt with this idea", "run",
+        (("text",), {"nargs": "+"}))
+    add("note", cmd_inbox("note"), "add a note every later prompt shows", "run", (("text",), {"nargs": "+"}))
+    add("try", cmd_inbox("try"), "evaluate your own kernel file as an attempt", "run", "file",
+        (("--note",), {"dest": "text", "default": "hand-written kernel"}))
+    add("pause", cmd_flag("PAUSE", True), "finish the attempt in flight, then wait", "run")
+    add("resume", cmd_flag("PAUSE", False), "continue a paused run", "run")
+    add("stop", cmd_flag("STOP", True), "end the loop after the attempts in flight", "run")
+    add("compile", cmd_compile, "(inside an attempt) build on the GPU host, print the ISA table", "attempt")
+    add("check", cmd_check, "(inside an attempt) correctness on small cases", "attempt")
+    add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
+        (("--op",), {"action": "append"}))
+    add("museum-index", cmd_museum_index, "regenerate museum/INDEX.md and index.json")
+    add("knowledge-fetch", cmd_knowledge_fetch, "fetch the pinned external corpora into third_party/")
+    return ap
+
+
+def main(argv=None) -> None:
+    a = parser().parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
