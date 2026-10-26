@@ -1,0 +1,438 @@
+[
+ {
+  "slug": "aiter-opus-sparse-prefill",
+  "title": "aiter OPUS sparse prefill (gfx950 HIP, 8-wave 16mx8_32nx1 kernel)",
+  "arch": [
+   "gfx950"
+  ],
+  "lang": "opus",
+  "ops": [
+   "sparse-mla",
+   "prefill"
+  ],
+  "bottleneck": [
+   "memory",
+   "compute",
+   "lds-bandwidth"
+  ],
+  "techniques": [
+   "head-packing",
+   "kv-reuse-across-heads",
+   "k-equals-v",
+   "direct-to-lds",
+   "lds-double-buffer",
+   "lds-padding",
+   "ping-pong-8wave",
+   "sched-barrier",
+   "lazy-rescale",
+   "online-softmax",
+   "index-prefetch",
+   "transpose-in-lds",
+   "mfma-16x16x32",
+   "split-k",
+   "fp32-accum"
+  ],
+  "numbers": "no timings measured on our side (gfx950 / gfx1250 only, so unavailable on MI300X per the MV-5181 catalog); the only figure in the source is a split rule: 4 splits best up to 120 blocks on MI355X, 640 keys per token, H 16",
+  "repo": "https://github.com/ROCm/aiter",
+  "commit": "90596736129ccc0bcf720686cf202067a11f110d"
+ },
+ {
+  "slug": "aiter-sparse-attn-prefill-triton",
+  "title": "aiter Triton sparse-attention prefill (_sparse_attn_prefill_kernel, gfx942 branch)",
+  "arch": [
+   "gfx942"
+  ],
+  "lang": "triton",
+  "ops": [
+   "sparse-mla",
+   "prefill",
+   "decode"
+  ],
+  "bottleneck": [
+   "memory",
+   "latency"
+  ],
+  "techniques": [
+   "gather",
+   "index-prefetch",
+   "k-equals-v",
+   "head-packing",
+   "kv-reuse-across-heads",
+   "online-softmax",
+   "fp32-accum",
+   "autotune",
+   "mfma-16x16x16",
+   "mfma-32x32x8"
+  ],
+  "numbers": "MI300X, GLM-5.3-Flash H64 D512 top-2048, kernel as at aiter 2e38b240 (autotuned): 8K decode trace config 387.5 us = 1.90x vLLM prod (MV-5244 harness, mi300-9, 2026-10-26); 16384-token prefill chunk 32.6 / 38.8 ms at 8K / 100K = 1.38x / 1.43x prod (MV-5181 Jira comments 97204 / 97208, tw031)",
+  "repo": "https://github.com/ROCm/aiter",
+  "commit": "90596736129ccc0bcf720686cf202067a11f110d"
+ },
+ {
+  "slug": "aiter-sparse-mla-gluon",
+  "title": "aiter Gluon sparse_mla_fwd (gfx942 bf16 path, split-K occupancy policy)",
+  "arch": [
+   "gfx942",
+   "gfx950"
+  ],
+  "lang": "gluon",
+  "ops": [
+   "sparse-mla",
+   "decode",
+   "prefill"
+  ],
+  "bottleneck": [
+   "latency",
+   "occupancy",
+   "memory"
+  ],
+  "techniques": [
+   "split-k",
+   "gather",
+   "k-equals-v",
+   "buffer-load",
+   "lds-padding",
+   "online-softmax",
+   "fp32-accum",
+   "head-packing",
+   "xcd-remap",
+   "mfma-16x16x16"
+  ],
+  "numbers": "MI300X, GLM-5.3-Flash H64 D512 top-2048, kernel = aiter 2ae52469 (same as main): decode B1-B4 33-35 us = ~10x vLLM prod, 8K trace config 422 us = 1.74x (MV-5244 harness, mi300-9, 2026-10-26); 16384-token prefill chunk 35.2 / 44.5 ms at 8K / 100K = 1.27x / 1.25x prod (MV-5181 Jira comments 97204 / 97208, tw031)",
+  "repo": "https://github.com/ROCm/aiter",
+  "commit": "90596736129ccc0bcf720686cf202067a11f110d"
+ },
+ {
+  "slug": "atom-glm5-sparse-mla-dispatch",
+  "title": "ATOM GLM-5.3-Flash sparse MLA dispatch on gfx950 (_ROPE_PAD 512 -> 576)",
+  "arch": [
+   "gfx950"
+  ],
+  "lang": "asm",
+  "ops": [
+   "sparse-mla",
+   "mla",
+   "prefill",
+   "decode"
+  ],
+  "bottleneck": [
+   "memory"
+  ],
+  "techniques": [
+   "zero-pad-geometry",
+   "persistent-kernel"
+  ],
+  "numbers": "no kernel timings; recipe: with a zero-width rope (before the pad) GSM8K was 0.0099 on MI355X (recipes/GLM-5.3-Flash.md:183-191)",
+  "repo": "https://github.com/ROCm/ATOM",
+  "commit": "b968a353300cef0d39d0ee5f7747632a7d851948"
+ },
+ {
+  "slug": "flydsl-flash-attn-prefill",
+  "title": "FlyDSL flash-attention prefill: generic gfx942 bf16 path and gfx950 dual-wave",
+  "arch": [
+   "gfx942",
+   "gfx950"
+  ],
+  "lang": "flydsl",
+  "ops": [
+   "attention",
+   "prefill"
+  ],
+  "bottleneck": [
+   "compute",
+   "lds-bandwidth"
+  ],
+  "techniques": [
+   "mfma-32x32x8",
+   "mfma-32x32x16",
+   "online-softmax",
+   "lazy-rescale",
+   "transpose-in-lds",
+   "lds-swizzle",
+   "register-ring-prefetch",
+   "direct-to-lds",
+   "sched-barrier",
+   "ping-pong-8wave"
+  ],
+  "numbers": "none published",
+  "repo": "https://github.com/ROCm/FlyDSL",
+  "commit": "4c23ffcc180a424483901d0d55f0e1716cee3963"
+ },
+ {
+  "slug": "flydsl-glm5-monokernel",
+  "title": "FlyDSL GLM-5 indexed decode monokernel",
+  "arch": [
+   "gfx950"
+  ],
+  "lang": "flydsl",
+  "ops": [
+   "sparse-mla",
+   "mla",
+   "decode",
+   "indexer",
+   "topk"
+  ],
+  "bottleneck": [
+   "latency",
+   "launch"
+  ],
+  "techniques": [
+   "monokernel",
+   "persistent-kernel",
+   "split-softmax",
+   "gather",
+   "kv-reuse-across-heads",
+   "mfma-16x16x32"
+  ],
+  "numbers": "none published",
+  "repo": "https://github.com/ROCm/FlyDSL",
+  "commit": "4c23ffcc180a424483901d0d55f0e1716cee3963"
+ },
+ {
+  "slug": "flydsl-mla-fwd-decode",
+  "title": "FlyDSL MLA decode, 128 heads, fp8 Q/KV (aiter HK transplant)",
+  "arch": [
+   "gfx942",
+   "gfx950"
+  ],
+  "lang": "flydsl",
+  "ops": [
+   "mla",
+   "attention",
+   "decode"
+  ],
+  "bottleneck": [
+   "memory",
+   "compute"
+  ],
+  "techniques": [
+   "persistent-kernel",
+   "direct-to-lds",
+   "buffer-load",
+   "gather",
+   "lds-double-buffer",
+   "kv-reuse-across-heads",
+   "head-packing",
+   "transpose-in-lds",
+   "online-softmax",
+   "split-softmax",
+   "sched-barrier",
+   "fused-epilogue",
+   "mfma-16x16x32"
+  ],
+  "numbers": "none published",
+  "repo": "https://github.com/ROCm/FlyDSL",
+  "commit": "4c23ffcc180a424483901d0d55f0e1716cee3963"
+ },
+ {
+  "slug": "geak-dsv4-sparse-mla-triton",
+  "title": "GEAK-tuned DeepSeek-V4 sparse MLA Triton kernel (SGLang PR #26208)",
+  "arch": [
+   "gfx950"
+  ],
+  "lang": "triton",
+  "ops": [
+   "sparse-mla",
+   "mla",
+   "decode",
+   "prefill"
+  ],
+  "bottleneck": [
+   "memory",
+   "register-pressure",
+   "occupancy",
+   "launch"
+  ],
+  "techniques": [
+   "gather",
+   "fused-dequant",
+   "k-equals-v",
+   "head-packing",
+   "kv-reuse-across-heads",
+   "online-softmax",
+   "split-k",
+   "fp32-accum",
+   "autotune",
+   "buffer-load"
+  ],
+  "numbers": "E2E 2.10x tok/s (3002->6293), TTFT 3.71x vs SGLang's TileLang path; DeepSeek-V4 8k/1k TP8 c32, MI355 (AMD ROCm blog, 2026-07-13)",
+  "repo": "https://github.com/sgl-project/sglang",
+  "commit": "3f5e2c76882510a44f1ec31914371a5d9b406762"
+ },
+ {
+  "slug": "hipkittens-attn-fwd",
+  "title": "HipKittens attention forward (8-wave ping-pong, gfx950)",
+  "arch": [
+   "gfx950"
+  ],
+  "lang": "hip",
+  "ops": [
+   "attention",
+   "prefill"
+  ],
+  "bottleneck": [
+   "compute",
+   "lds-bandwidth",
+   "register-pressure"
+  ],
+  "techniques": [
+   "ping-pong-8wave",
+   "interleave-4wave",
+   "sched-barrier",
+   "direct-to-lds",
+   "buffer-load",
+   "lds-swizzle",
+   "lds-double-buffer",
+   "transpose-in-lds",
+   "mfma-32x32x16",
+   "online-softmax",
+   "lazy-rescale",
+   "fp32-accum",
+   "xcd-remap"
+  ],
+  "numbers": "1298 TFLOPS, bf16 GQA fwd non-causal B16 H64 HKV8 D128 N8192 (AITER 1281), MI355X, analysis/attn/fwd/benchmark/mi355x_gqa_non_causal_fwd.json",
+  "repo": "https://github.com/HazyResearch/HipKittens",
+  "commit": "8cde3dd146bd1c4be78023b582c1f4375c48489f"
+ },
+ {
+  "slug": "hipkittens-gemm",
+  "title": "HipKittens BF16/FP8 GEMMs (8-wave on gfx942 and gfx950, 4-wave interleave, chiplet swizzle)",
+  "arch": [
+   "gfx942",
+   "gfx950"
+  ],
+  "lang": "hip",
+  "ops": [
+   "gemm"
+  ],
+  "bottleneck": [
+   "compute",
+   "memory",
+   "register-pressure"
+  ],
+  "techniques": [
+   "ping-pong-8wave",
+   "interleave-4wave",
+   "xcd-remap",
+   "register-ring-prefetch",
+   "direct-to-lds",
+   "buffer-load",
+   "lds-swizzle",
+   "lds-double-buffer",
+   "sched-barrier",
+   "wave-specialization",
+   "mfma-16x16x16",
+   "mfma-16x16x32"
+  ],
+  "numbers": "749 TFLOPS bf16 8192^3 on MI325X (torch 785), analysis/bf16_gemm/mi325x/mi325x_bf16_gemm.json; 1610 on MI355X (AITER 1591), analysis/bf16_gemm/mi350x/mi355x_bf16_gemm.json",
+  "repo": "https://github.com/HazyResearch/HipKittens",
+  "commit": "8cde3dd146bd1c4be78023b582c1f4375c48489f"
+ },
+ {
+  "slug": "moreh-sparse-mla-decode",
+  "title": "Moreh GLM-5.3-Flash sparse MLA decode with power-aware split-K (HIP, gfx942), MV-5244 v10.2",
+  "arch": [
+   "gfx942"
+  ],
+  "lang": "hip",
+  "ops": [
+   "sparse-mla",
+   "decode",
+   "attention"
+  ],
+  "bottleneck": [
+   "memory",
+   "power",
+   "latency"
+  ],
+  "techniques": [
+   "split-k",
+   "split-softmax",
+   "kv-reuse-across-heads",
+   "head-packing",
+   "register-ring-prefetch",
+   "lds-double-buffer",
+   "lds-swizzle",
+   "transpose-in-lds",
+   "lazy-rescale",
+   "bf16-exact-softmax",
+   "mfma-16x16x16",
+   "mfma-vgpr-form",
+   "gather",
+   "k-equals-v"
+  ],
+  "numbers": "8K trace config 165.6 us = 4.39x vLLM prod, 2.54x the best vendor candidate, 44 % of measured HBM; 100K 163.1 us = 3.31x; B256 284 us = 50 %; B1-B2 0.79-0.86x the best candidate; MV-5181 harness cache-cold, mi300-9, 2026-10-26",
+  "repo": "moreh-dev/vllm-moreh (local branch dungthai/mv5244-sparse-mla-hip-decode, not pushed)",
+  "commit": "8ff80fe3"
+ },
+ {
+  "slug": "moreh-sparse-mla-prefill",
+  "title": "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 00",
+  "arch": [
+   "gfx942"
+  ],
+  "lang": "hip",
+  "ops": [
+   "sparse-mla",
+   "prefill",
+   "attention"
+  ],
+  "bottleneck": [
+   "memory",
+   "power",
+   "lds-bandwidth"
+  ],
+  "techniques": [
+   "kv-reuse-across-heads",
+   "head-packing",
+   "xcd-remap",
+   "register-ring-prefetch",
+   "lds-double-buffer",
+   "lds-swizzle",
+   "transpose-in-lds",
+   "sched-barrier",
+   "lazy-rescale",
+   "bf16-exact-softmax",
+   "mfma-16x16x16",
+   "mfma-vgpr-form",
+   "gather",
+   "k-equals-v"
+  ],
+  "numbers": "13.6 ms (8K) / 15.1 ms (100K) per 16384-token chunk vs production Triton 44.6 / 54.9-57.3 ms, ~59 % of measured HBM on useful bytes; MV-5181 trace steps, mi300-9 GPU 7, 2026-10-26 (d7 session)",
+  "repo": "moreh-dev/vllm-moreh (local branch dungthai/mv5243-sparse-mla-hip-prefill, not pushed)",
+  "commit": "e04f7d91"
+ },
+ {
+  "slug": "sglang-tilelang-sparse-mla",
+  "title": "SGLang TileLang sparse MLA partial + combine (DeepSeek-V4 FP8 and DSA bf16)",
+  "arch": [
+   "gfx942",
+   "gfx950"
+  ],
+  "lang": "tilelang",
+  "ops": [
+   "sparse-mla",
+   "mla",
+   "decode",
+   "prefill"
+  ],
+  "bottleneck": [
+   "memory",
+   "lds-bandwidth",
+   "occupancy"
+  ],
+  "techniques": [
+   "gather",
+   "fused-dequant",
+   "k-equals-v",
+   "head-packing",
+   "kv-reuse-across-heads",
+   "online-softmax",
+   "split-k",
+   "fp32-accum"
+  ],
+  "numbers": "none for the kernel itself; it is the E2E baseline (3002.29 tok/s, TTFT 34620 ms) in AMD's GEAK blog, DeepSeek-V4 8k/1k TP8 c32, MI355",
+  "repo": "https://github.com/sgl-project/sglang",
+  "commit": "3f5e2c76882510a44f1ec31914371a5d9b406762"
+ }
+]
