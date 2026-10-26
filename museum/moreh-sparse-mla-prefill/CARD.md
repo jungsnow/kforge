@@ -115,6 +115,17 @@ kernel's tile loop with a prefill schedule: one workgroup per row, no split-K.
 - **Pitfalls:** aiter loads an existing module `.so` without checking its flags. Delete the stale build after a
   flag change.
 
+## Since checkpoint 00 (d7's ff3aa1de, kforge checkpoint 01)
+Two changes, each measured alone on mi300-9, 2026-10-26, bit-identical output:
+- **V^T reads move into the PV phase (−8 %).** The S phase had issued 48 LDS reads against 32 MFMAs and the PV
+  phase none. Now kVA = 8 V^T fragments are read ahead of their PV MFMAs, each fenced next to its MFMA.
+- **32-bit row addressing (−7.5 %).** One `readlane` per row id (the slot table shifts at tile 64) and a
+  32 × 32 → 64-bit multiply replace two branches and a 7-instruction 64-bit multiply. Scalar instructions per tile
+  went from 68 to 16.
+
+Result: 11.76 / 13.06 ms (8K / 100K), 69.1 % of measured HBM at 100K. The ISA (one unrolled body of 4 tiles) has
+256 MFMA, 176 LDS reads, 229 waitcnt and 290 VGPR + 34 AGPR. d7's diagnosis: issue-bound with one wave per SIMD.
+
 ## Transfer to CDNA3 / CDNA4
 - **gfx942:** This is the baseline. The limits are 64 KB of LDS (two copies × two buffers), one workgroup per CU,
   and the 750 W cap.

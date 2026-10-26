@@ -205,9 +205,11 @@ class Loop:
             raise RuntimeError(f"calibration failed: {res.get('status')}: {str(res.get('reason'))[:500]}")
         noise = {c: max(abs(s - 1) for s in runs) for c, runs in speedups(res["timings"]).items() if runs}
 
+        isa_text = isa.table(res.get("build", {}).get("inc", {}).get("resources", {}))
+
         def save(s):
             s["noise"] = noise
-            s["incumbent"].update(board=board(res), score_us=score_us(res, "inc_us"))
+            s["incumbent"].update(board=board(res), score_us=score_us(res, "inc_us"), isa=isa_text)
 
         self.ledger.update_state(save)
         self.log(f"calibrated: noise {json.dumps({k: round(v, 4) for k, v in noise.items()})}")
@@ -260,6 +262,9 @@ class Loop:
             w.chmod(0o755)
 
     def _parent_isa(self, parent: dict) -> str:
+        inc = self.ledger.state()["incumbent"]
+        if parent["id"] == inc["id"] and inc.get("isa"):
+            return inc["isa"]
         d = self.path(parent["dir"])
         found = sorted(d.glob("eval/*/result.json")) + sorted(d.glob("result.json"))
         for p in reversed(found):
@@ -363,7 +368,8 @@ class Loop:
         def save(s):
             s["incumbent"] = {"id": row["id"], "dir": str(cdir.relative_to(self.dir)) if cdir.is_relative_to(self.dir)
                               else str(cdir), "board": board(res) or old.get("board", []),
-                              "score_us": score_us(res) or old.get("score_us")}
+                              "score_us": score_us(res) or old.get("score_us"),
+                              "isa": isa.table(res.get("build", {}).get("cand", {}).get("resources", {}))}
             if not tidy:
                 s["promotions"] += 1
                 s["pending_tidy"] = self.cfg.tidy
