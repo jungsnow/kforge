@@ -14,7 +14,7 @@ start = "checkpoints/01-ff3aa1de"
 target_cases = ["P8K_s2[0-4]", "P100k_s2[0-4]"]
 
 [gates]
-min_gain = 0.01
+min_gain = 0.0075     # calibrated target noise is ~0.2 % and confirm re-checks wins on hidden cases (was 0.01)
 max_regress = 0.01
 max_head_cos_diff = 1e-5      # production reaches ~3e-6; the harness's own bound (1e-4) misses a 1 % output scale
 
