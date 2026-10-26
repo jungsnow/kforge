@@ -40,6 +40,7 @@ class PromptCtx:
     notes: list = field(default_factory=list)          # human notes, oldest first
     reading: list = field(default_factory=list)        # museum.Doc
     tools: dict = field(default_factory=lambda: {n: f"./{n}" for n in ("compile", "check", "bench")})
+    rebased_on: str = ""                               # the parent predates this incumbent: its diff is to re-apply
 
 
 def render_board(board: list) -> str:
@@ -85,6 +86,12 @@ def rules_for(op: Op, rules: str, tools: dict | None = None) -> str:
 def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
     b = ctx.beam
     job = JOBS[b.kind].format(why="; ".join(ctx.parent_reasons) or "see its row below", idea=ctx.idea)
+    if ctx.rebased_on:
+        main = Path(op.editable[0]).name
+        job = (f"The parent was made against an older incumbent, and promotions have landed since. `{main}` here is "
+               f"the current incumbent `{ctx.rebased_on}`; `parent.diff.patch` is the parent's change against the "
+               f"incumbent of its day. First re-apply that change to `{main}` (by hand where the code has moved), "
+               f"then:\n\n" + job)
     if b.brief:
         job += f"\n\nBeam direction: {b.brief}"
     beam_rows = [r for r in ctx.rows if r.get("beam") == b.name][-LIMITS["beam"]:]

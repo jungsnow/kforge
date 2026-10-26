@@ -340,3 +340,28 @@ def test_operator_waiver_drops_only_the_complexity_bar(kb):
         assert (verdict == "win") == (loop.ledger.state()["incumbent"]["id"] == row["id"])
         import shutil
         shutil.rmtree(loop.dir)
+
+
+def test_a_near_miss_made_before_a_promotion_is_ported_to_the_new_incumbent(kb):
+    """Its kernel lacks the promotion, so the next near-miss attempt starts from the incumbent with the parent's
+    diff to re-apply, instead of editing the stale kernel."""
+    loop = make(kb, FakeAgent("// cost: 99\n__global__ void k() {}\n", "// cost: 85\n__global__ void k() {}\n"),
+                tidy=False)
+    loop.run(2, poll_s=0.01)                        # 0001: near miss (+1 %), 0002: win, promoted
+    rows = loop.ledger.rows()
+    assert rows[0]["verdict"] == "near_miss" and rows[1]["promoted"]
+    inc = loop.ledger.state()["incumbent"]
+    task = __import__("kforge.loop", fromlist=["Task"]).Task(Beam("nm", "near_miss"), {"id": "0001", "dir": rows[0]["dir"]},
+                                                           inc=dict(inc))
+    seen = {}
+
+    def agent(adir, cfg, ro_dirs):
+        seen["kernel"] = (adir / "kernel.cu").read_text()
+        seen["patch"] = (adir / "parent.diff.patch").exists()
+        seen["task"] = (adir / "TASK.md").read_text()
+        return AgentResult(False, error="stop")
+
+    loop.agent_fn = agent
+    row = loop.run_task(task)
+    assert seen["kernel"] == (loop.path(inc["dir"]) / "kernel.cu").read_text()
+    assert seen["patch"] and "parent.diff.patch" in seen["task"] and row["rebased_on"] == inc["id"]

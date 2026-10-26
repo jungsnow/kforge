@@ -350,7 +350,7 @@ class Loop:
                 return isa.table(res)
         return ""
 
-    def _task_text(self, aid: str, task: Task) -> str:
+    def _task_text(self, aid: str, task: Task, rebased_on: str = "") -> str:
         op, st, rows = self.op, self.ledger.state(), self.ledger.rows()
         prow = next((r for r in rows if r["id"] == task.parent["id"]), {})
         grave = self.dir / "graveyard.md"
@@ -362,7 +362,7 @@ class Loop:
             parent_reasons=prow.get("reasons", []), rows=rows,
             graveyard=[ln for ln in grave.read_text().splitlines() if ln.startswith("- ")] if grave.exists() else [],
             notes=[i.text for i in inbox.items(self.dir) if i.kind == "note"],
-            reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)))
+            reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)), rebased_on=rebased_on)
         return build_task(op, ctx, self.repo)
 
     def run_task(self, task: Task) -> dict:
@@ -377,15 +377,32 @@ class Loop:
             return self._finish(row, Verdict("inconclusive", reasons=[f"loop error: {type(e).__name__}: {e}"]),
                                 bury=False)
 
+    def _rebase_base(self, task: Task) -> dict | None:
+        """The incumbent to start from instead of an attempt parent judged against an older incumbent: its kernel
+        lacks every promotion since, so editing it measures those promotions' absence, not the idea."""
+        if task.beam.kind not in ("near_miss", "structural") or task.parent["id"] == (task.inc or {}).get("id"):
+            return None
+        prow = next((r for r in self.ledger.rows() if r["id"] == task.parent["id"]), {})
+        inc = task.inc or self.ledger.state()["incumbent"]
+        patch = self.path(task.parent["dir"]) / "diff.patch"
+        stale = prow.get("vs") and prow["vs"] != inc["id"]
+        return inc if stale and patch.exists() and patch.read_text().strip() else None
+
     def _attempt(self, row: dict, task: Task) -> dict:
         aid = row["id"]
         adir = self.dir / "attempts" / aid
-        self._prepare(adir, self.path(task.parent["dir"]))
+        base = self._rebase_base(task) if task.file is None else None
+        if base is not None:
+            self._prepare(adir, self.path(base["dir"]))
+            shutil.copyfile(self.path(task.parent["dir"]) / "diff.patch", adir / "parent.diff.patch")
+            row["rebased_on"] = base["id"]
+        else:
+            self._prepare(adir, self.path(task.parent["dir"]))
         if task.file is not None:
             shutil.copyfile(task.file, adir / self.op.editable[0])
             row["source"] = "human"
         else:
-            (adir / "TASK.md").write_text(self._task_text(aid, task))
+            (adir / "TASK.md").write_text(self._task_text(aid, task, base["id"] if base is not None else ""))
             self.log(f"{aid}: agent ({task.beam.name}, parent {task.parent['id']})")
             res = self.agent_fn(adir, self.cfg, self.ro_dirs())
             row.update(cost_usd=round(res.cost_usd, 3), agent_s=round(res.seconds), turns=res.turns,
