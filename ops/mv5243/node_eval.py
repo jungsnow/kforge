@@ -75,12 +75,10 @@ def symbol_base(mangled: str) -> str:
 
 
 def launched_base(name: str) -> str:
-    """Function name in a profiler kernel name: `void (anonymous namespace)::k<2, 8>(...) [clone .kd]` -> `k`."""
-    head, depth, out = name.split("(", 1)[0] if not name.startswith("void (") else name, 0, ""
-    if name.startswith("void ("):                       # "void (anonymous namespace)::k<..>(args)"
-        head = name[len("void "):]
-        head = re.sub(r"^\(anonymous namespace\)", "", head)
-        head = head.split("(", 1)[0]
+    """Function name in a profiler kernel name -> `k`. Template kernels carry their return type
+    (`void (anonymous namespace)::k<2, 8>(...) [clone .kd]`), plain functions do not (`(anonymous namespace)::k(...)`):
+    drop the anonymous namespaces, then everything from the argument list on, then the template arguments."""
+    head, depth, out = name.replace("(anonymous namespace)", "").split("(", 1)[0], 0, ""
     for ch in head:                                     # drop template arguments, nested ones included
         depth += ch == "<"
         if depth == 0:

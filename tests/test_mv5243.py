@@ -51,6 +51,12 @@ def test_identity(ne):
     bad = [row("A", "kf_cand", 1.0, names=("void at::native::vectorized_elementwise_kernel<...>",))]
     assert not ne.identity(bad, ["sparse_mla_prefill_kernel"])["ok"]
     assert ne.identity([row("A", "vllm_ragged_kernel", 1.0, names=("_sparse_attn",))], ["k"])["ok"]
+    # A plain (non-template) kernel's demangled name has no return type (attempt 0004 of mv5243-a was rejected so).
+    plain = "(anonymous namespace)::sparse_mla_prefill_kernel(unsigned short const*, unsigned int, float)"
+    assert ne.launched_base(plain) == "sparse_mla_prefill_kernel"
+    assert ne.identity([row("A", "kf_cand", 1.0, names=(plain,))], ["sparse_mla_prefill_kernel"])["ok"]
+    assert ne.launched_base("void (anonymous namespace)::k<(anonymous namespace)::Cfg<2>>(int) [clone .kd]") == "k"
+    assert ne.launched_base("void ns::k<2, 8>(float*)") == "k"
 
 
 def test_merge_runs_targets_and_checks(ne):
