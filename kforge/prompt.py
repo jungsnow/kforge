@@ -1,0 +1,89 @@
+"""TASK.md: the only context a fresh attempt agent gets, curated and size-bounded by the harness."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Beam, Op
+
+JOBS = {
+    "exploit": "Make one focused change to the incumbent that should make the target cases faster. Prefer a change "
+               "that the ISA table or the arithmetic says matters.",
+    "near_miss": "The parent is a near-miss: correct, with a real gain that could not be kept ({why}). Remove what "
+                 "blocked it, or push the gain further.",
+    "structural": "This beam explores a redesign. Move the parent one step toward it. A first step may be slower than "
+                  "the incumbent; it must be correct and a real step toward the design.",
+    "human": "The person running this asked for: {idea}\nImplement it as faithfully as you can. If it cannot work, "
+             "say why in your answer.",
+    "tidy": "Rewrite the parent for readability without changing what it computes or how fast it runs: clear names, "
+            "short comments that say why, no dead code, no unused parameters. Do not change the algorithm, tile "
+            "sizes, instruction order or memory layout. The result must stay correct and within noise.",
+}
+
+LIMITS = {"beam": 8, "near_misses": 5, "wins": 5, "graveyard": 25, "notes": 10}
+
+
+@dataclass
+class PromptCtx:
+    attempt_id: str
+    beam: Beam
+    parent: dict
+    rules: str
+    contract: str
+    board: list = field(default_factory=list)          # incumbent per case: case, target, us, prod_us, floor_us
+    parent_isa: str = ""
+    parent_reasons: list = field(default_factory=list)
+    idea: str = ""
+    rows: list = field(default_factory=list)           # the ledger
+    graveyard: list = field(default_factory=list)      # lines of graveyard.md
+    notes: list = field(default_factory=list)          # human notes, oldest first
+    reading: list = field(default_factory=list)        # museum.Doc
+
+
+def render_board(board: list) -> str:
+    if not board:
+        return "(no measurements yet)"
+    lines = ["| case | target | incumbent us | vs prod | % of speed of light |", "|---|---|---|---|---|"]
+    for r in board:
+        prod = f"{r['prod_us'] / r['us']:.2f}x" if r.get("prod_us") else "-"
+        sol = f"{r['floor_us'] / r['us']:.0%}" if r.get("floor_us") else "-"
+        lines.append(f"| {r['case']} | {'yes' if r.get('target') else ''} | {r['us']:.1f} | {prod} | {sol} |")
+    return "\n".join(lines)
+
+
+def _row_line(r: dict) -> str:
+    obj = f" {r['objective']:+.1%}" if r.get("objective") is not None else ""
+    why = f" ({r['reasons'][0]})" if r.get("reasons") else ""
+    return f"- [{r['id']}] {r['verdict']}{obj}: {r.get('idea', '')}{why}"
+
+
+def _section(title: str, body: str) -> str:
+    return f"## {title}\n\n{body.strip() or '(none)'}\n"
+
+
+def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
+    b = ctx.beam
+    job = JOBS[b.kind].format(why="; ".join(ctx.parent_reasons) or "see its row below", idea=ctx.idea)
+    if b.brief:
+        job += f"\n\nBeam direction: {b.brief}"
+    beam_rows = [r for r in ctx.rows if r.get("beam") == b.name][-LIMITS["beam"]:]
+    near = [r for r in ctx.rows if r.get("verdict") == "near_miss"][-LIMITS["near_misses"]:]
+    wins = [r for r in ctx.rows if r.get("verdict") in ("win", "simpler") and r.get("promoted")][-LIMITS["wins"]:]
+    reading = "\n".join(f"- `{d.path.relative_to(repo) if d.path.is_relative_to(repo) else d.path}` — {d.title}: "
+                        f"{d.summary}" for d in ctx.reading)
+    parts = [
+        f"# Attempt {ctx.attempt_id}: {op.title}\n\nBeam **{b.name}** ({b.kind}), parent `{ctx.parent['id']}`.\n",
+        _section("Your job", job),
+        _section("How attempts work", ctx.rules),
+        _section("The kernel contract", ctx.contract),
+        _section("Where the incumbent stands", render_board(ctx.board) + "\n\nSpeed of light = the time at measured "
+                 "peak HBM bandwidth or MFMA rate for the case's useful bytes or FLOPs, whichever is longer."),
+        _section("Parent's ISA", ctx.parent_isa or "(run ./compile to see it)"),
+        _section("This beam so far", "\n".join(_row_line(r) for r in beam_rows)),
+        _section("Near-misses", "\n".join(_row_line(r) for r in near)),
+        _section("Recent promotions", "\n".join(_row_line(r) for r in wins)),
+        _section("Graveyard (do not repeat without new evidence)", "\n".join(ctx.graveyard[-LIMITS["graveyard"]:])),
+        _section("Notes from the person running this run", "\n".join(f"- {n}" for n in ctx.notes[-LIMITS["notes"]:])),
+        _section("Reading list", reading),
+    ]
+    return "\n".join(parts)
