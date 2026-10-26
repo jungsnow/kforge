@@ -131,7 +131,7 @@ class Loop:
         self.ledger = Ledger(self.dir)
         self.submit = submit or self._remote_submit
         self.agent_fn = agent_fn or self._claude
-        self.reachable = reachable or (lambda: evaluate.reachable(load_hosts(self.repo)[self.cfg.host]))
+        self.reachable = reachable or self._host_ready
         self.sched = threading.RLock()       # scheduling and promotion
         self.gpu = threading.Lock()          # one evaluation at a time per run (the node also flocks the GPU)
         self.busy_wait_s, self.busy_tries = 300, 12     # a GPU taken by someone else: up to an hour of retries
@@ -163,6 +163,17 @@ class Loop:
     def _claude(self, adir: Path, cfg, ro_dirs: list) -> agent.AgentResult:
         cmd = agent.command(cfg.model, cfg.effort, cfg.budget_usd, ro_dirs)
         return agent.run(cmd, adir, cfg.agent_timeout_s, adir / "transcript.jsonl")
+
+    def _host_ready(self) -> bool:
+        """Reachable, and its GPU idle by the host's gate limits (someone else's job means: wait, spend nothing)."""
+        host = load_hosts(self.repo)[self.cfg.host]
+        if not evaluate.reachable(host):
+            return False
+        ok, st = evaluate.gpu_ready(self.repo, host)
+        if not ok and st != getattr(self, "_last_busy", None):
+            self.log(f"GPU {host.gpu} on {host.name} not idle: {st}")
+            self._last_busy = st
+        return ok
 
     def ro_dirs(self) -> list:
         return [self.repo / d for d in ("museum", "knowledge", "third_party") if (self.repo / d).exists()]
@@ -404,9 +415,11 @@ class Loop:
         said = False
         while not self.stopped() and not self.reachable():
             if not said:
-                self.log("GPU host unreachable; waiting")
+                self.log("GPU host unreachable or busy; waiting (no agent calls meanwhile)")
                 said = True
             time.sleep(poll_s * 6)
+        if said and not self.stopped():
+            self.log("GPU host ready again")
 
     def backoff(self, row: dict, poll_s: float = POLL_S) -> None:
         """After inconclusive attempts in a row (API outage, harness trouble), wait 1, 2, 4 ... up to 30 minutes."""

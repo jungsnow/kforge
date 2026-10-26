@@ -3,6 +3,7 @@ stage like any attempt, and each must get its expected verdict."""
 from __future__ import annotations
 
 import shutil
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +32,7 @@ def make(op: Op, m: dict, dest: Path) -> Path:
     return dest
 
 
-def run(repo: Path, op: Op, host: Host, submit=None) -> tuple:
+def run(repo: Path, op: Op, host: Host, submit=None, busy_tries: int = 12, busy_wait_s: float = 300) -> tuple:
     """Returns (rows, markdown path). Each row: mutant, expected verdicts, verdict, ok, reasons."""
     submit = submit or (lambda **kw: evaluate.submit(repo, op, host, **kw))
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
@@ -39,8 +40,13 @@ def run(repo: Path, op: Op, host: Host, submit=None) -> tuple:
     rows = []
     for m in mutants(op):
         cand = make(op, m, work / m["name"])
-        res = submit(job_id=f"selftest-{op.name}-{m['name']}-{stamp}", mode="explore", cand_dir=cand,
-                     inc_dir=op.start, out_dir=cand / "eval", cases=list(op.target_cases), repeats=op.gates.repeats)
+        for attempt in range(1, busy_tries + 1):          # a co-tenant's burst is not a verdict: try again later
+            res = submit(job_id=f"selftest-{op.name}-{m['name']}-{stamp}-{attempt}", mode="explore", cand_dir=cand,
+                         inc_dir=op.start, out_dir=cand / f"eval-{attempt}", cases=list(op.target_cases),
+                         repeats=op.gates.repeats)
+            if res.get("status") not in ("gpu_busy", "contaminated") or attempt == busy_tries:
+                break
+            time.sleep(busy_wait_s)
         v = decide(res, op.gates)
         rows.append({"mutant": m["name"], "expect": m["expect"], "verdict": v.verdict, "ok": v.verdict in m["expect"],
                      "reasons": v.reasons, "why": m["why"]})

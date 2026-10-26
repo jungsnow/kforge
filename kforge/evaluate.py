@@ -43,6 +43,22 @@ def reachable(host: Host, timeout: float = 60) -> bool:
         return False
 
 
+def gpu_ready(repo: Path, host: Host) -> tuple:
+    """(ready, state) for the host's GPU by its own gate limits; (False, None) when it cannot be read."""
+    if not host.gate:
+        return True, None
+    try:
+        t = make_transport(host)
+        pkg = ensure_package(repo, host, t)
+        env = f"{host.env}; " if host.env else ""
+        st = json.loads(t.check(f"{env}cd {shlex.quote(pkg)} && {host.python} -m kforge.node gpu {host.gpu}",
+                                timeout=120).strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001 - unreadable means not ready
+        return False, None
+    ok = st.get("busy") is not None and st["busy"] <= host.max_busy and st["vram"] <= host.max_vram
+    return ok, st
+
+
 def ensure_package(repo: Path, host: Host, t: Transport) -> str:
     """Push an immutable snapshot pkg-<sha>/ unless the host has it; jobs never see files change under them."""
     files = package_files(repo)
