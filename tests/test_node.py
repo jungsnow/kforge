@@ -85,3 +85,35 @@ def test_idle_needs_free_memory_when_asked():
     assert gpu.idle(st, max_vram=0.95, min_free_gb=30)
     assert not gpu.idle(st, max_vram=0.95, min_free_gb=40)
     assert not gpu.idle(st)
+
+
+def test_failed_build_reports_the_compiler_error_again(tmp_path, monkeypatch):
+    """The job builds twice (prebuild, then evaluate). torch skips the second build of the same sources and fails at
+    import, so the compiler's error must come from the first failure, not from the import."""
+    import sys
+    import types
+    calls = []
+
+    def load(**kw):
+        calls.append(kw["name"])
+        if len(calls) == 1:
+            raise RuntimeError("Error building extension:\nkernel.cu:3:1: error: expected ';'")
+        raise ImportError("kf_x.so: cannot open shared object file: No such file or directory")
+
+    torch = types.ModuleType("torch")
+    torch.__version__, torch.version = "2.0", types.SimpleNamespace(hip="7.0")
+    cpp = types.ModuleType("torch.utils.cpp_extension")
+    cpp.load = load
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch.utils", types.ModuleType("torch.utils"))
+    monkeypatch.setitem(sys.modules, "torch.utils.cpp_extension", cpp)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "kernel.cu").write_text("__global__ void k() {}  // broken in the test's load()\n")
+    binding = tmp_path / "binding.cpp"
+    binding.write_text("// binding\n")
+    first = hipext.build(src, binding, "gfx942", tmp_path / "cache")
+    second = hipext.build(src, binding, "gfx942", tmp_path / "cache")
+    assert not first.ok and not second.ok
+    assert "error: expected ';'" in first.log and second.log == first.log
+    assert len(calls) == 1

@@ -71,6 +71,12 @@ def global_names(source: str) -> list:
     return sorted(set(GLOBAL_RE.findall(source)))
 
 
+# sha -> compiler log of a build that failed in this process. torch's JIT versioner records the sources' hash before
+# it builds, so a second load() of the same sources (the job's prebuild, then its evaluate) skips the build and fails
+# at import with "cannot open shared object file", hiding the compiler's error.
+_FAILED: dict = {}
+
+
 def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: list = ()) -> Built:
     """Compile src_dir/kernel.cu + binding (op-owned, fixed) for one arch; import the module."""
     import torch
@@ -83,6 +89,8 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
     except ValueError as e:
         return Built(False, "", log=str(e))
     sha = source_sha([kernel, binding], flags, f"torch {torch.__version__} hip {torch.version.hip} {arch}")
+    if sha in _FAILED:
+        return Built(False, sha, log=_FAILED[sha])
     bdir = cache / sha[:24]
     srcs = bdir / "src"
     srcs.mkdir(parents=True, exist_ok=True)
@@ -99,8 +107,8 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
                    extra_cuda_cflags=flags + ["-save-temps"], extra_cflags=["-O3"], build_directory=str(bdir),
                    verbose=False)
     except Exception as e:  # noqa: BLE001 - the compiler output is in the message
-        lines = str(e).splitlines()
-        return Built(False, sha, log="\n".join(lines[-150:]))
+        _FAILED[sha] = "\n".join(str(e).splitlines()[-150:])
+        return Built(False, sha, log=_FAILED[sha])
     finally:
         if old_arch is None:
             os.environ.pop("PYTORCH_ROCM_ARCH", None)
