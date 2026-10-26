@@ -55,7 +55,8 @@ Against an fp32 reference:
 
 ### Where it stands
 
-- Checkpoint 00 (vllm-moreh e04f7d91): 13.6 ms (8K) and 15.1 ms (100K) per chunk, about 59 % of measured HBM on
-  useful bytes.
-- Production Triton: 44.9 / 55.4 ms.
+- Checkpoint 01 (d7's ff3aa1de): 11.8 ms (8K) and 13.1 ms (100K) per chunk in d7's counter pass, about 69 % of
+  measured HBM on useful bytes at 100K. kforge's own A/A on mi300-9 measured 11.8-12.4 / 13.7-14.0 ms.
+- Production Triton: about 45 / 56-59 ms.
 - Target: at least 80 % of measured HBM on useful bytes at 100K, which is about 11.3 ms.
+- d7's diagnosis: the limit is how fast one wave per SIMD issues its ~280 instructions per 16-key tile.

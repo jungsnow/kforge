@@ -1,16 +1,18 @@
 # Default beams for a new MV-5243 run (copied into runs/<run>/run.toml by `kforge init-run`; edit them there).
-# Structural directions come from the MV-5243/5244 work and the museum curation of 2026-10-26; each keeps its own
-# lineage, so a slower first step of a redesign is still its parent.
+# Starting point: d7's ff3aa1de (checkpoint 01). d7's diagnosis (2026-10-26): the kernel is bound by how fast one wave
+# per SIMD issues its ~280 instructions per 16-key tile. Restructures that added work per useful FLOP lost: 32 heads
+# per wave (0.91-0.94x), 8 waves at 2 per SIMD (0.91-0.94x), one K copy + v_perm V (slower); they are in the graveyard.
 
 [[beams]]
 name = "exploit"
 kind = "exploit"
-weight = 2
-brief = """One focused change to the incumbent. Cheap ideas not tried yet: \
-gather each 1 KB KV row with one buffer_load_dwordx4 per wave (64 lanes x 16 B), the row offset in an SGPR and a \
-fixed per-lane offset (museum/hipkittens-attn-fwd); sched_group_barrier pairing of MFMA with VALU / exp instead of \
-plain sched_barrier(0) fences (hipkittens-attn-fwd); fold scale * log2(e) into Q at load (the scale 2^-4 is exact in \
-bf16); skip whole tiles past a row's key count; ring depth and kAhead; XCD row order."""
+weight = 3
+brief = """Remove instructions per tile without adding LDS traffic. The ISA table of checkpoint 01 (one unrolled body of \
+4 tiles): 256 MFMA, 176 LDS reads, 40 LDS writes, 52 global loads, 229 s_waitcnt, 4 AGPR copies. Ideas: fewer or \
+merged s_waitcnt (order loads so one wait covers several); fewer sched_barrier(0) fences, or sched_group_barrier \
+pairing of LDS reads / exp with MFMAs (museum/hipkittens-attn-fwd, museum/aiter-opus-sparse-prefill); fold \
+scale * log2(e) into Q at load (2^-4 is exact in bf16); cheaper softmax VALU; skip tiles past a row's key count; \
+XCD row order."""
 
 [[beams]]
 name = "near-miss"
@@ -18,38 +20,15 @@ kind = "near_miss"
 weight = 1
 
 [[beams]]
-name = "kv-once"
+name = "bigger-tiles"
 kind = "structural"
 weight = 1
-tags = ["k-equals-v", "lds-double-buffer", "transpose-in-lds"]
-brief = """K = V: keep ONE LDS copy of each tile and read it both ways, instead of storing K row-major plus a V^T \
-copy. That halves LDS per 16-key tile (32 KB -> 16 KB), which pays for 32-64 keys per loop trip (4x fewer barriers \
-and softmax reductions per key) or a deeper ring. FlyDSL reads V from the K tile with an even/odd dim-pair repack \
-(museum/flydsl-glm5-monokernel); TileLang feeds both GEMMs from one bf16 tile (museum/sglang-tilelang-sparse-mla); \
-the GEAK Triton kernel uses 64-128 keys per trip (museum/geak-dsv4-sparse-mla-triton). Cost: more ds_read + v_perm \
-per PV MFMA; count them against the LDS bandwidth."""
-
-[[beams]]
-name = "waves8"
-kind = "structural"
-weight = 1
-tags = ["ping-pong-8wave", "wave-specialization", "occupancy"]
-brief = """Two waves per SIMD (8 waves) so one group's MFMA phase hides the other's gather and LDS phase: either two \
-4-wave groups on alternate tiles, or 8 waves x 16 heads x 256 dims with the QK contraction split by dim halves and \
-the two partial S^T tiles added through LDS (museum/flydsl-glm5-monokernel). Stagger with a barrier as in \
-museum/hipkittens-gemm (gfx942 form). Budget ~200 VGPRs per wave once the register ring is gone; LDS must hold both \
-groups' tiles in 64 KB, so it composes with kv-once."""
-
-[[beams]]
-name = "heads32"
-kind = "structural"
-weight = 1
-tags = ["mfma-32x32x8", "head-packing"]
-brief = """32 heads x 256 dims per wave with v_mfma_f32_32x32x8bf16_1k: halves LDS bytes per MFMA FLOP and the \
-register-file traffic of the 16x16x16 form, which matters under the 750 W cap. With 32x32x8 the S^T accumulator \
-feeds the PV MFMA without a shuffle and row reductions are one xor-32 shuffle (museum/flydsl-flash-attn-prefill). \
-32-key tiles fill 64 KB of LDS, so double buffering moves to VGPRs (museum/hipkittens-gemm). Keep \
--amdgpu-mfma-vgpr-form=1 in mind for AGPR pressure."""
+tags = ["lds-double-buffer", "register-ring-prefetch", "k-equals-v", "transpose-in-lds"]
+brief = """Amortize the fixed cost of a tile (barriers, the softmax max / sum reductions, slot readlanes, waitcnts) over \
+more keys: 32 keys per loop trip. 64 KB of LDS cannot double-buffer two copies of a 32-key tile, so either \
+single-buffer the LDS and keep the next tile in a deeper register ring, or store one copy and read it both ways. \
+d7's core v2 (one row-major K copy, V built with v_perm) lost: 32 b128 LDS reads took 810 cycles per tile against \
+524 for the b128 + b64 mix, plus 255 cycles of v_perm; keep the read mix. A first, slower but correct step is fine."""
 
 [[beams]]
 name = "l2-reuse"
