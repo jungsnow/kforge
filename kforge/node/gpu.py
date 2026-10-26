@@ -52,7 +52,7 @@ def _sysfs(index: int) -> dict:
     busy = max(samples)
     used = int((dev / "mem_info_vram_used").read_text())
     total = int((dev / "mem_info_vram_total").read_text())
-    return {"busy": busy / 100, "vram": used / total, "source": f"sysfs {dev}"}
+    return {"busy": busy / 100, "vram": used / total, "free_gb": (total - used) / 2**30, "source": f"sysfs {dev}"}
 
 
 def _rocm_smi(index: int) -> dict:
@@ -75,8 +75,11 @@ def state(index: int) -> dict:
     return {"busy": None, "vram": None, "source": "unknown; " + "; ".join(errors)}
 
 
-def idle(st: dict, max_vram: float = MAX_VRAM, max_busy: float = MAX_BUSY) -> bool:
-    return st.get("busy") is not None and st["busy"] <= max_busy and st["vram"] <= max_vram
+def idle(st: dict, max_vram: float = MAX_VRAM, max_busy: float = MAX_BUSY, min_free_gb: float = 0) -> bool:
+    """Not computing, and memory to spare. min_free_gb needs sysfs (rocm-smi gives no free bytes)."""
+    if st.get("busy") is None or st["busy"] > max_busy or st["vram"] > max_vram:
+        return False
+    return min_free_gb <= 0 or st.get("free_gb", 0) >= min_free_gb
 
 
 @contextmanager

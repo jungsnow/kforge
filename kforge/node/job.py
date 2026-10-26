@@ -104,7 +104,8 @@ def run(job_dir: Path, root: Path) -> dict:
         # Lock first: our own jobs queue on the lock, so the idle check below only ever sees other tenants.
         with gpu.lock(job.gpu) if gate else nullcontext():
             limits = {"max_vram": float(spec.get("max_vram", gpu.MAX_VRAM)),
-                      "max_busy": float(spec.get("max_busy", gpu.MAX_BUSY))}
+                      "max_busy": float(spec.get("max_busy", gpu.MAX_BUSY)),
+                      "min_free_gb": float(spec.get("min_free_gb", 0))}
             if gate:
                 before = gpu.state(job.gpu)
                 res["gpu"] = {"before": before, "limits": limits}

@@ -78,3 +78,10 @@ def test_global_names_and_source_sha(tmp_path):
     f = tmp_path / "kernel.cu"
     f.write_text(src)
     assert hipext.source_sha([f], ["-O3"], "t") != hipext.source_sha([f], ["-O2"], "t")
+
+
+def test_idle_needs_free_memory_when_asked():
+    st = {"busy": 0.0, "vram": 0.83, "free_gb": 33.0}
+    assert gpu.idle(st, max_vram=0.95, min_free_gb=30)
+    assert not gpu.idle(st, max_vram=0.95, min_free_gb=40)
+    assert not gpu.idle(st)

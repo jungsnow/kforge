@@ -55,8 +55,8 @@ def gpu_ready(repo: Path, host: Host) -> tuple:
                                 timeout=120).strip().splitlines()[-1])
     except Exception:  # noqa: BLE001 - unreadable means not ready
         return False, None
-    ok = st.get("busy") is not None and st["busy"] <= host.max_busy and st["vram"] <= host.max_vram
-    return ok, st
+    from .node.gpu import idle
+    return idle(st, host.max_vram, host.max_busy, host.min_free_gb), st
 
 
 def ensure_package(repo: Path, host: Host, t: Transport) -> str:
@@ -73,7 +73,7 @@ def job_spec(op: Op, host: Host, job_id: str, mode: str, cases: list, repeats: i
     spec = {"id": job_id, "mode": mode, "op": op.name, "arch": op.arch, "gpu": host.gpu, "cases": cases,
             "repeats": repeats, "cfg": {**op.node, **host.ops.get(op.name, {})},
             "cache": host.cache or f"{host.workdir}/cache", "gate": host.gate, "max_busy": host.max_busy,
-            "max_vram": host.max_vram, "extra": extra or {}}
+            "max_vram": host.max_vram, "min_free_gb": host.min_free_gb, "extra": extra or {}}
     if mode in ("confirm", "noise"):
         spec["confirm"] = op.confirm
     return spec

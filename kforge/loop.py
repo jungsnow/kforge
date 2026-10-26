@@ -26,6 +26,7 @@ BURY = ("check_fail", "regress", "neutral")      # evidence that an idea does no
                                                  # (structural beams: only check_fail; slower steps are their lineage)
 POLL_S = 10
 BUSY = ("gpu_busy", "contaminated")              # someone else's work: evaluate the same candidate again later
+DRIFT = 0.06                                     # incumbent slower than calibrated by this much: contention
 
 
 @dataclass
@@ -190,10 +191,24 @@ class Loop:
             with self.gpu:
                 self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
                 res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
+            res = self.check_drift(res)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
             time.sleep(self.busy_wait_s)
+        return res
+
+    def check_drift(self, res: dict) -> dict:
+        """A co-tenant's burst inside a job slows every kernel in it, the incumbent included; the before/after checks
+        cannot see it. The incumbent's median per target case against its calibrated time catches it."""
+        board_us = {b["case"]: b["us"] for b in self.ledger.state()["incumbent"].get("board", [])}
+        if res.get("status") != "ok" or not board_us:
+            return res
+        drift = [median([r["inc_us"] for r in t["runs"]]) / board_us[c] - 1
+                 for c, t in res.get("timings", {}).items() if t.get("target") and t.get("runs") and c in board_us]
+        if drift and median(drift) > DRIFT:
+            return dict(res, status="contaminated",
+                        reason=f"incumbent ran {median(drift):+.1%} against its calibration: GPU contention?")
         return res
 
     # -- calibration: A/A against itself gives the noise per case and the scoreboard

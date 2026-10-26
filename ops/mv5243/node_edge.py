@@ -50,7 +50,8 @@ def inputs(torch, seed, counts, rows, pattern, q_scale, dominant):
     g = torch.Generator().manual_seed(seed)
     T = len(counts)
     q = (torch.randn(T, H, D, generator=g) * q_scale).bfloat16().cuda()
-    kv = torch.randn(rows, D, generator=torch.Generator(device="cuda").manual_seed(seed), device="cuda").bfloat16()
+    kv = torch.randn(rows, D, generator=torch.Generator(device="cuda").manual_seed(seed), device="cuda",
+                     dtype=torch.bfloat16)
     idx = [indices(torch, g, n, rows, pattern) for n in counts]
     if dominant:                     # the last key of every row aligns with all heads of its query: its p is ~1
         for t, ix in enumerate(idx):

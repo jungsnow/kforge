@@ -225,3 +225,19 @@ def test_init_run_seeds_the_graveyard(kb):
     run = kb / "runs" / "seeded"
     init_run(kb, run, RunCfg(name="seeded", op="demo", host="local", beams=[Beam("exploit", "exploit")]))
     assert "- [d7-x] (redesign) 32 heads per wave — regress: 6 % slower" in (run / "graveyard.md").read_text()
+
+
+def test_incumbent_drift_is_treated_as_contention(kb):
+    calls = []
+
+    def slow_then_ok(job_id, mode, cand, inc, out_dir, cases, repeats):
+        calls.append(mode)
+        res = fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+        if mode == "explore" and calls.count("explore") == 1:
+            for t in res["timings"].values():
+                t["runs"] = [dict(r, cand_us=r["cand_us"] * 1.2, inc_us=r["inc_us"] * 1.2) for r in t["runs"]]
+        return res
+
+    loop = make(kb, FakeAgent("// cost: 90\n"), submit=slow_then_ok)
+    loop.run(1, poll_s=0.001)
+    assert calls.count("explore") == 2 and loop.ledger.rows()[0]["verdict"] == "win"
