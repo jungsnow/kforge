@@ -77,3 +77,13 @@ def test_submit_local_end_to_end_and_drift(mini_repo, tmp_path):
     (pkg / "ops" / "t" / "node_eval.py").write_text((pkg / "ops" / "t" / "node_eval.py").read_text() + "\n# edited\n")
     res = evaluate.submit(mini_repo, op, h, "j2", "compile", cand, op.start, tmp_path / "out2", ["a"], 1, poll_s=0.1)
     assert res["status"] == "invalid" and "drift" in res["reason"]
+
+
+def test_package_skips_run_outputs(tmp_path):
+    for rel in ("kforge/a.py", "ops/x/node_eval.py", "ops/x/checkpoints/00/kernel.cu",
+                "ops/x/checkpoints/00/repro-h-1/result.json", "ops/x/selftest-h-1.md", "ops/x/bakeoff/l.md",
+                "ops/x/scout/s/OUTPUT.md", "kforge/__pycache__/a.pyc"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x")
+    assert sorted(evaluate.package_files(tmp_path)) == ["kforge/a.py", "ops/x/checkpoints/00/kernel.cu",
+                                                        "ops/x/node_eval.py"]

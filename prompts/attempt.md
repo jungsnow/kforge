@@ -24,5 +24,6 @@ Rules:
 6. Read the graveyard first. Those ideas failed with the evidence shown. Retry one only if you can say why the evidence
    no longer applies.
 
-Finish with the JSON answer: `idea` (one line), `expected_gain_pct` (a number; negative is fine for a deliberate
-stepping stone in a redesign), `arithmetic` (two or three sentences), `tags` (technique tags), `risk`.
+Finish with the JSON answer: `idea` (one line), `expected_gain_pct` (expected speedup of the target cases over the
+incumbent in percent: +10 means 10 % faster, i.e. time / 1.1; negative is fine for a deliberate stepping stone in a
+redesign), `arithmetic` (two or three sentences), `tags` (technique tags), `risk`.

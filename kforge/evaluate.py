@@ -12,16 +12,19 @@ from .node.job import evaluator_sha
 from .transport import Transport, TransportError, make_transport
 
 PACKAGE_DIRS = ("kforge", "ops")
-SKIP = ("__pycache__", ".pytest_cache", "bakeoff")
+SKIP = ("__pycache__", ".pytest_cache", "bakeoff", "scout")
+SKIP_PREFIX = ("repro-", "selftest-")          # outputs written next to checkpoints and ops
 
 
 def package_files(repo: Path) -> dict:
-    """What the node needs: the kforge package and every op (checkpoints included, for repro and baselines)."""
+    """What the node needs: the kforge package and every op (checkpoints included, for repro and baselines), without
+    the outputs that runs write back into ops/ (they would change the snapshot hash for nothing)."""
     repo = Path(repo)
     out = {}
     for top in PACKAGE_DIRS:
         for p in sorted((repo / top).rglob("*")):
-            if p.is_file() and not any(s in p.parts for s in SKIP) and p.suffix not in (".pyc",):
+            rel = p.relative_to(repo).parts
+            if p.is_file() and p.suffix != ".pyc" and not any(x in SKIP or x.startswith(SKIP_PREFIX) for x in rel):
                 out[p.relative_to(repo).as_posix()] = p
     return out
 

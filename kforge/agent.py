@@ -20,7 +20,8 @@ ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
         "idea": {"type": "string", "description": "the change, in one line"},
-        "expected_gain_pct": {"type": "number", "description": "expected change of the target cases, percent"},
+        "expected_gain_pct": {"type": "number", "description": "expected speedup of the target cases over the "
+                              "incumbent, percent: +10 means 10 % faster; negative means slower"},
         "arithmetic": {"type": "string", "description": "the bound that limits the kernel and why the idea helps"},
         "tags": {"type": "array", "items": {"type": "string"}},
         "risk": {"type": "string"},
