@@ -1,0 +1,23 @@
+# Copy to hosts.toml (gitignored) and edit. One table per GPU host.
+#
+# transport: local | kubectl | ssh. For kubectl, `target` is the pod. Leave `context` empty to use the default
+#   context; the `tunnel` context works only while the local SSH tunnel runs.
+# workdir: where kforge keeps its package copy, jobs and build caches on the host.
+# env: shell snippet run before every node command (the Python env with torch + aiter).
+# gpu: the HIP device index runs use. A job refuses to start unless that GPU is idle (VRAM <= 2 %, busy <= 5 %).
+
+[hosts.mi300-9]
+transport = "kubectl"
+target = "dung-thai-v029-mi300-9"
+workdir = "/workspace/kforge"
+env = "source /workspace/mv5243/vm_env.sh"
+gpu = 7
+
+# Per-op settings on this host. Phuc's MV-5181 op-test (branch phucnguyen/mv-5181-kernel-candidates);
+# this is the MV-5244 copy, check it on the first `kforge sync`.
+[hosts.mi300-9.ops.mv5243]
+optests = "/workspace/mv5244/mv-5181-kernel-candidates/optests"
+
+[hosts.local]
+transport = "local"
+workdir = "/tmp/kforge-local"
