@@ -108,7 +108,7 @@ def test_hidden_regression_blocks_promotion_without_naming_the_case(kb):
 def test_promotion_race_demotes_the_late_winner(kb):
     def racing_submit(job_id, mode, cand, inc, out_dir, cases, repeats):
         if mode == "confirm":
-            loop.ledger.update_state(lambda s: s["incumbent"].update(id="0999"))
+            loop.ledger.update_state(lambda s: s["incumbent"].update(id="0999", perf_id="0999"))
         return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
 
     loop = make(kb, FakeAgent("// cost: 90\n"), submit=racing_submit)
@@ -241,3 +241,44 @@ def test_incumbent_drift_is_treated_as_contention(kb):
     loop = make(kb, FakeAgent("// cost: 90\n"), submit=slow_then_ok)
     loop.run(1, poll_s=0.001)
     assert calls.count("explore") == 2 and loop.ledger.rows()[0]["verdict"] == "win"
+
+
+def test_hidden_names_are_scrubbed_but_visible_ones_kept_and_board_shows_the_new_incumbent(kb):
+    def confirm_with_hidden_checks(job_id, mode, cand, inc, out_dir, cases, repeats):
+        res = fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+        if mode == "confirm":     # hidden check variants rerun the visible trace case with another seed
+            res["checks"].append({"case": "P8K_s20", "set": "hidden", "passed": True})
+        return res
+
+    loop = make(kb, FakeAgent("// cost: 90\n// hidden: 200\n"), submit=confirm_with_hidden_checks)
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[0]
+    assert "P8K_s20" in row["per_case"] and "hidden-1" in row["per_case"] and "H1" not in str(row)
+
+
+def test_promotion_board_uses_the_new_incumbents_times(kb):
+    loop = make(kb, FakeAgent("// cost: 80\n"))
+    loop.run(1, poll_s=0.001)
+    board_ = loop.ledger.state()["incumbent"]["board"]
+    assert board_[0]["us"] == 80.0
+
+
+def test_bad_config_edit_keeps_the_last_good_one(kb):
+    loop = make(kb, FakeAgent("// cost: 99\n", "// cost: 98\n"))
+    good = (loop.dir / "run.toml").read_text()
+    (loop.dir / "run.toml").write_text("not_a_key = 1\n" + good)
+    loop.run(2, poll_s=0.001)
+    assert len(loop.ledger.rows()) == 2
+    assert "unreadable" in (loop.dir / "loop.log").read_text()
+
+
+def test_agent_out_of_budget_still_gets_its_kernel_measured(kb):
+    class Spent(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            (adir / "kernel.cu").write_text("// cost: 90\n")
+            return AgentResult(False, cost_usd=8.0, error="no structured answer (error_max_budget_usd)")
+
+    loop = make(kb, Spent())
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[0]
+    assert row["verdict"] == "win" and "without an answer" in row["idea"] and not row.get("infra")

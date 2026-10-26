@@ -9,12 +9,14 @@ import hashlib
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import isa
 
 BASE_FLAGS = ["-O3", "-std=c++20"]
+STALE_LOCK_S = 900
 _SINGLE = re.compile(r"^(-O[0-3]|-funroll-loops|-fno-unroll-loops|-ffp-contract=(fast|on|off))$")
 _LLVM = re.compile(r"^-amdgpu-[\w.-]+(=[\w.,-]+)?$")
 
@@ -87,6 +89,9 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
     shutil.copyfile(kernel, srcs / "kernel.cu")
     shutil.copyfile(binding, srcs / Path(binding).name)
     name = f"kf_{sha[:16]}"
+    baton = bdir / "lock"                   # torch's build lock; a killed build leaves it and every later load waits
+    if baton.exists() and time.time() - baton.stat().st_mtime > STALE_LOCK_S:
+        baton.unlink(missing_ok=True)
     old_arch = os.environ.get("PYTORCH_ROCM_ARCH")
     os.environ["PYTORCH_ROCM_ARCH"] = arch    # a caller's arch list would rebuild for every arch (and fail on gfx1100)
     try:
@@ -104,5 +109,15 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
     so = str(Path(mod.__file__).resolve())
     if not so.startswith(str(bdir.resolve())):
         return Built(False, sha, log=f"loaded {so}, expected a module under {bdir}: stale import")
-    return Built(True, sha, name=name, so=so, module=mod, resources=isa.resources(bdir, arch),
+    resources = isa.resources(bdir, arch)
+    trim(bdir, arch)
+    return Built(True, sha, name=name, so=so, module=mod, resources=resources,
                  globals=global_names(kernel.read_text()))
+
+
+def trim(bdir: Path, arch: str) -> None:
+    """Drop -save-temps output nobody reads (preprocessed sources, bitcode, host assembly); keep the .so and the
+    device .s the ISA table comes from."""
+    for p in bdir.iterdir():
+        if p.suffix in (".hipi", ".bc", ".out", ".txt") or (p.suffix == ".s" and arch not in p.name):
+            p.unlink(missing_ok=True)

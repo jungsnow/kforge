@@ -43,7 +43,7 @@ def test_evaluator_crash_is_an_error_with_traceback(root, tmp_path):
 
 def test_gate_refuses_a_busy_gpu(root, tmp_path, monkeypatch):
     monkeypatch.setattr(gpu, "state", lambda i: {"busy": 0.9, "vram": 0.5, "source": "test"})
-    monkeypatch.setattr(gpu, "lock", lambda i: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(gpu, "lock", lambda i, **kw: __import__("contextlib").nullcontext())
     res = job.run(make_job(tmp_path, mode="explore"), root)
     assert res["status"] == "gpu_busy" and res["gpu"]["before"]["busy"] == 0.9
     assert "seen" not in res
@@ -52,7 +52,7 @@ def test_gate_refuses_a_busy_gpu(root, tmp_path, monkeypatch):
 def test_co_tenant_during_the_job_is_contamination(root, tmp_path, monkeypatch):
     states = iter([{"busy": 0.0, "vram": 0.01, "source": "t"}, {"busy": 0.8, "vram": 0.4, "source": "t"}])
     monkeypatch.setattr(gpu, "state", lambda i: next(states))
-    monkeypatch.setattr(gpu, "lock", lambda i: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(gpu, "lock", lambda i, **kw: __import__("contextlib").nullcontext())
     assert job.run(make_job(tmp_path, mode="explore"), root)["status"] == "contaminated"
 
 

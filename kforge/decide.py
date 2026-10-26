@@ -7,7 +7,7 @@ Verdicts, in the order they are tested:
   check_fail    any correctness check failed, including the numerics gate
   suspicious    faster than physics allows, or an implausible jump: a person must look
   regress       some case slowed beyond tolerance and no target gained
-  near_miss     a real gain that cannot be promoted (too complex, runs disagree, or mixed per case)
+  near_miss     a real gain that cannot be promoted (below the bar, too complex, runs disagree, or mixed)
   neutral       correct, no regression, no gain above the bar
   win / simpler promoted after the confirm stage
 """
@@ -51,13 +51,15 @@ def speedups(timings: dict) -> dict:
 
 
 def _failed_checks(checks: list, gates: Gates) -> list:
-    """Failed checks, plus the numerics gate: worst head cos diff within max(op bound, 2x the incumbent's own)."""
+    """Failed checks, plus the numerics gate: worst head cos diff within the op bound, or within the incumbent's own
+    where the incumbent already exceeds it. Never a multiple of the incumbent's: that would ratchet up with every
+    promotion."""
     out = []
     for k in checks:
         hd, inc_hd = k.get("head_cos_diff_max"), k.get("inc_head_cos_diff_max")
         bound = gates.max_head_cos_diff
         if bound is not None and inc_hd is not None:
-            bound = max(bound, 2 * inc_hd)
+            bound = max(bound, inc_hd)
         if not k.get("passed"):
             out.append(f"{k['case']} ({k.get('set', '?')}): {k.get('note') or 'check failed'}")
         elif bound is not None and hd is not None and hd > bound:
@@ -122,8 +124,15 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
         else:
             v.verdict = "win"
         return v
-    if dlines < 0 and objective >= -max(target_noise, gates.min_gain / 4):
+    if dlines < 0 and objective >= -equal_tol(gates, target_noise):
         v.verdict, v.reasons = "simpler", [f"{dlines} lines at {objective:+.2%}"]
         return v
     v.reasons = [f"{objective:+.2%} is below the bar {bar:.1%}"]
+    if objective > 0 and min(runs) > 1:
+        v.verdict = "near_miss"                 # a real but small gain: a parent to stack on, not a dead idea
     return v
+
+
+def equal_tol(gates: Gates, target_noise: float) -> float:
+    """How much slower still counts as 'the same speed' (simpler and tidy promotions)."""
+    return max(target_noise, gates.min_gain / 4)

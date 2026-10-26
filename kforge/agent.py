@@ -56,7 +56,8 @@ def command(model: str, effort: str, budget_usd: float, ro_dirs: list, prompt: s
     if ro:
         cmd += ["--disallowedTools", *[f"{tool}(/{d}/**)" for d in ro for tool in ("Edit", "Write")],
                 "--add-dir", *map(str, ro)]
-    return cmd + ["--permission-mode", "acceptEdits", "--permission-prompts", "none", "--no-session-persistence",
+    return cmd + ["--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
+                  "--no-session-persistence",
                   "--max-budget-usd", f"{budget_usd:g}", "--output-format", "stream-json", "--verbose",
                   "--json-schema", json.dumps(schema)]
 

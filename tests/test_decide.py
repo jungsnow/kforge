@@ -47,8 +47,10 @@ def test_identity_and_checks_gate_before_timing():
     assert v.verdict == "check_fail" and "A" in v.reasons[0]
     loose = [{"case": "A", "set": "visible", "passed": True, "head_cos_diff_max": 3e-5}]
     assert decide(res(WIN, checks=loose), G).verdict == "check_fail"
-    sharp = [{"case": "A", "set": "edge", "passed": True, "head_cos_diff_max": 3e-5, "inc_head_cos_diff_max": 2e-5}]
+    sharp = [{"case": "A", "set": "edge", "passed": True, "head_cos_diff_max": 2e-5, "inc_head_cos_diff_max": 2e-5}]
     assert decide(res(WIN, checks=sharp), G).verdict == "win"
+    worse = [{"case": "A", "set": "edge", "passed": True, "head_cos_diff_max": 2.1e-5, "inc_head_cos_diff_max": 2e-5}]
+    assert decide(res(WIN, checks=worse), G).verdict == "check_fail"         # no ratchet past the incumbent
 
 
 def test_missing_target_timing_is_inconclusive():
@@ -94,6 +96,7 @@ def test_runs_must_agree_on_direction():
     assert any("disagree" in r for r in v.reasons)
 
 
-def test_neutral_and_noise_raises_the_bar():
-    assert decide(res({"A": (True, gain(0.004), 10.0)}), G).verdict == "neutral"
-    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.02}).verdict == "neutral"
+def test_small_gains_are_near_misses_and_noise_raises_the_bar():
+    assert decide(res({"A": (True, gain(0.004), 10.0)}), G).verdict == "near_miss"
+    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.02}).verdict == "near_miss"
+    assert decide(res({"A": (True, gain(-0.004), 10.0)}), G).verdict == "neutral"

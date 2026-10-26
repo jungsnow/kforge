@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import evaluate, harvest, inbox, knowledge, museum, publish, report, selftest, side
 from .config import Beam, RunCfg, load_hosts, load_op, load_run
-from .loop import Loop, init_run
+from .loop import Loop, _alive, init_run
 from .node import isa
 from .prompt import render_board
 from .transport import make_transport
@@ -53,7 +53,11 @@ def cmd_run(a):
 
 
 def cmd_noise(a):
-    print(json.dumps(Loop(REPO, run_dir(a.run)).calibrate(), indent=1))
+    d = run_dir(a.run)
+    pid = d / "loop.pid"
+    if pid.exists() and _alive(int(pid.read_text() or 0)):
+        sys.exit(f"a loop runs for {a.run} (pid {pid.read_text()}); stop it first: calibration rewrites the run's state")
+    print(json.dumps(Loop(REPO, d).calibrate(), indent=1))
 
 
 def cmd_status(a):
@@ -94,19 +98,24 @@ def cmd_flag(name, present):
 
 
 # -- the attempt wrappers (./compile and ./check inside an attempt directory)
-def _attempt_job(adir: Path, mode: str) -> dict:
-    meta = json.loads((adir / "attempt.json").read_text())
-    loop = Loop(Path(meta["repo"]), Path(meta["run"]))
-    host = load_hosts(Path(meta["repo"]))[loop.cfg.host]
+TOOL_TIMEOUT_S = 540        # under the agent's 10-minute Bash limit; the node gives up waiting for the GPU sooner
+
+
+def _attempt_job(a, mode: str) -> dict:
+    """An agent's tool call. Only run-owned files are trusted: the agent can write anything in its attempt dir."""
+    run, adir = Path(a.run).resolve(), Path(a.attempt).resolve()
+    meta = run / "meta" / f"{adir.name}.json"
+    if adir.parent != run / "attempts" or not meta.exists():
+        sys.exit(f"{adir} is not an attempt directory of run {run}")
+    loop = Loop(run.parent.parent, run)
     n = len(list((adir / "eval").glob(f"{mode}-*"))) if (adir / "eval").exists() else 0
-    out = adir / "eval" / f"{mode}-{n}"
-    job = f"{Path(meta['run']).name}-{adir.name}-{mode}{n}"
-    return evaluate.submit(Path(meta["repo"]), loop.op, host, job, mode, adir, Path(meta["parent_dir"]), out,
-                           list(loop.op.target_cases), 1, poll_s=5)
+    return evaluate.submit(run.parent.parent, loop.op, loop.host, f"{run.name}-{adir.name}-{mode}{n}", mode, adir,
+                           Path(json.loads(meta.read_text())["parent_dir"]), adir / "eval" / f"{mode}-{n}",
+                           list(loop.op.target_cases), 1, poll_s=5, timeout_s=TOOL_TIMEOUT_S)
 
 
 def cmd_compile(a):
-    res = _attempt_job(Path(a.attempt).resolve(), "compile")
+    res = _attempt_job(a, "compile")
     b = res.get("build", {})
     if res.get("status") not in ("ok", "build_fail"):
         sys.exit(f"compile job {res.get('status')}: {str(res.get('reason'))[:2000]}")
@@ -119,7 +128,7 @@ def cmd_compile(a):
 
 
 def cmd_check(a):
-    res = _attempt_job(Path(a.attempt).resolve(), "quick")
+    res = _attempt_job(a, "quick")
     if res.get("status") != "ok":
         print(f"check job {res.get('status')}: {str(res.get('reason'))[:3000]}")
         sys.exit(1)
@@ -137,7 +146,7 @@ def cmd_check(a):
 
 
 def cmd_bench(a):
-    res = _attempt_job(Path(a.attempt).resolve(), "bench")
+    res = _attempt_job(a, "bench")
     if res.get("status") != "ok":
         print(f"bench job {res.get('status')}: {str(res.get('reason'))[:2000]}")
         sys.exit(1)
@@ -258,9 +267,10 @@ def parser() -> argparse.ArgumentParser:
     add("pause", cmd_flag("PAUSE", True), "finish the attempt in flight, then wait", "run")
     add("resume", cmd_flag("PAUSE", False), "continue a paused run", "run")
     add("stop", cmd_flag("STOP", True), "end the loop after the attempts in flight", "run")
-    add("compile", cmd_compile, "(inside an attempt) build on the GPU host, print the ISA table", "attempt")
-    add("check", cmd_check, "(inside an attempt) correctness on small cases", "attempt")
-    add("bench", cmd_bench, "(inside an attempt) rough timing against the parent on two cases", "attempt")
+    tool = ((("--run",), {"required": True}), (("--attempt",), {"required": True}))
+    add("compile", cmd_compile, "(agent tool) build on the GPU host, print the ISA table", *tool)
+    add("check", cmd_check, "(agent tool) correctness on small cases", *tool)
+    add("bench", cmd_bench, "(agent tool) rough timing against the parent on two cases", *tool)
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))
     add("report", cmd_report, "write runs/RUN/report.md (scoreboard, promotions, predictions vs results)", "run")

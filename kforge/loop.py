@@ -17,7 +17,7 @@ from pathlib import Path
 from . import agent, evaluate, inbox, knowledge
 from .beams import near_misses, pick_beam, pick_parent
 from .config import Beam, RunCfg, load_hosts, load_op, load_run, write_run
-from .decide import Verdict, decide, geomean, median, speedups
+from .decide import Verdict, decide, equal_tol, geomean, median, speedups
 from .ledger import Ledger
 from .node import isa
 from .prompt import PromptCtx, build_task
@@ -35,6 +35,7 @@ class Task:
     parent: dict
     idea: str = ""
     file: Path | None = None        # a person's kernel to evaluate as is (kforge try)
+    item: str | None = None         # inbox item id: requeued if the attempt dies of an infrastructure failure
 
 
 def now() -> str:
@@ -74,13 +75,14 @@ def diff(old_dir: Path, new_dir: Path, files) -> tuple:
     return dlines, "".join(patch)
 
 
-def board(result: dict) -> list:
-    """Incumbent per visible case: median time, production time, speed of light."""
+def board(result: dict, key: str = "inc_us") -> list:
+    """Per visible case: median time of one side (the new incumbent is the candidate of its confirm result),
+    production time, speed of light."""
     out = []
     for case, t in result.get("timings", {}).items():
         if t.get("hidden") or not t.get("runs"):
             continue
-        us = median([r["inc_us"] for r in t["runs"]])
+        us = median([r[key] for r in t["runs"]])
         prod = [r["prod_us"] for r in t["runs"] if r.get("prod_us")]
         out.append({"case": case, "target": bool(t.get("target")), "us": us,
                     "prod_us": median(prod) if prod else None, "sol_us": t.get("sol_us")})
@@ -94,17 +96,24 @@ def score_us(result: dict, key: str = "cand_us") -> float | None:
     return geomean(meds) if meds else None
 
 
-def hide(result: dict) -> dict:
-    """Hidden case names out of anything an agent can later read (rows, graveyard)."""
-    names = sorted(c for c, t in result.get("timings", {}).items() if t.get("hidden"))
-    names += sorted({k["case"] for k in result.get("checks", []) if k.get("set") == "hidden"} - set(names))
-    alias = {c: f"hidden-{i + 1}" for i, c in enumerate(names)}
-    if not alias:
-        return result
-    out = dict(result, timings={alias.get(c, c): t for c, t in result.get("timings", {}).items()})
-    out["checks"] = [dict(k, case=alias.get(k["case"], k["case"]), note="") if k["case"] in alias else k
-                     for k in result.get("checks", [])]
-    return out
+def hidden_alias(result: dict) -> dict:
+    """Case names an agent must not see -> hidden-N. A name that also appears as a visible case (the hidden checks
+    rerun the visible trace steps with other seeds) stays: agents know it already."""
+    visible = {c for c, t in result.get("timings", {}).items() if not t.get("hidden")}
+    visible |= {k["case"] for k in result.get("checks", []) if k.get("set") in ("visible", "edge")}
+    hidden = {c for c, t in result.get("timings", {}).items() if t.get("hidden")}
+    hidden |= {k["case"] for k in result.get("checks", []) if k.get("set") == "hidden"}
+    return {c: f"hidden-{i + 1}" for i, c in enumerate(sorted(hidden - visible))}
+
+
+def scrub(v: Verdict, alias: dict) -> Verdict:
+    """The verdict as agents may read it: hidden case names replaced in reasons and per-case speedups."""
+    def fix(text: str) -> str:
+        for name, a in sorted(alias.items(), key=lambda x: -len(x[0])):
+            text = text.replace(name, a)
+        return text
+    return Verdict(v.verdict, v.objective, {alias.get(c, c): x for c, x in v.per_case.items()},
+                   [fix(r) for r in v.reasons])
 
 
 def slug(text: str, n: int = 32) -> str:
@@ -140,16 +149,36 @@ class Loop:
         self.sched = threading.RLock()       # scheduling and promotion
         self.gpu = threading.Lock()          # one evaluation at a time per run (the node also flocks the GPU)
         self.busy_wait_s, self.busy_tries = 300, 12     # a GPU taken by someone else: up to an hour of retries
-        self.failures = 0                    # consecutive inconclusive attempts, for the backoff
+        self.failures = 0                    # consecutive infrastructure failures, for the backoff
+        self._good, self._warned = {}, {}
 
-    # -- config, re-read on every use so a person can edit run.toml mid-run
+    # -- config, re-read on every use so a person can edit run.toml mid-run; a bad edit keeps the last good one
+    def _keep(self, name: str, load):
+        try:
+            value = load()
+        except Exception as e:  # noqa: BLE001 - a typo saved mid-run must not end the run
+            if name not in self._good:
+                raise
+            msg = f"{name} unreadable ({type(e).__name__}: {e}); keeping the last good one"
+            if self._warned.get(name) != msg:
+                self.log(msg)
+                self._warned[name] = msg
+            return self._good[name]
+        self._good[name] = value
+        self._warned.pop(name, None)
+        return value
+
     @property
     def cfg(self):
-        return load_run(self.dir)
+        return self._keep("run.toml", lambda: load_run(self.dir))
 
     @property
     def op(self):
-        return load_op(self.repo, self.cfg.op)
+        return self._keep("op.toml", lambda: load_op(self.repo, self.cfg.op))
+
+    @property
+    def host(self):
+        return self._keep("hosts.toml", lambda: load_hosts(self.repo)[self.cfg.host])
 
     def path(self, d: str) -> Path:
         return Path(d) if Path(d).is_absolute() else self.dir / d
@@ -162,18 +191,19 @@ class Loop:
 
     # -- the two outside actors
     def _remote_submit(self, job_id, mode, cand, inc, out_dir, cases, repeats) -> dict:
-        host = load_hosts(self.repo)[self.cfg.host]
-        return evaluate.submit(self.repo, self.op, host, job_id, mode, cand, inc, out_dir, cases, repeats)
+        return evaluate.submit(self.repo, self.op, self.host, job_id, mode, cand, inc, out_dir, cases, repeats)
 
     def _claude(self, adir: Path, cfg, ro_dirs: list) -> agent.AgentResult:
-        cmd = agent.command(cfg.model, cfg.effort, cfg.budget_usd, ro_dirs)
+        cmd = agent.command(cfg.model, cfg.effort, cfg.budget_usd, ro_dirs, wrappers=tuple(self.wrappers().values()))
         return agent.run(cmd, adir, cfg.agent_timeout_s, adir / "transcript.jsonl")
 
     def _host_ready(self) -> bool:
         """Reachable, and its GPU idle by the host's gate limits (someone else's job means: wait, spend nothing)."""
-        host = load_hosts(self.repo)[self.cfg.host]
+        host = self.host
         if not evaluate.reachable(host):
             return False
+        if self.gpu.locked():                # our own evaluation is on the GPU: not a co-tenant
+            return True
         ok, st = evaluate.gpu_ready(self.repo, host)
         if not ok and st != getattr(self, "_last_busy", None):
             self.log(f"GPU {host.gpu} on {host.name} not idle: {st}")
@@ -191,21 +221,32 @@ class Loop:
             with self.gpu:
                 self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
                 res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
-            res = self.check_drift(res)
+            res = self.sanity(res)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
             time.sleep(self.busy_wait_s)
         return res
 
-    def check_drift(self, res: dict) -> dict:
-        """A co-tenant's burst inside a job slows every kernel in it, the incumbent included; the before/after checks
-        cannot see it. The incumbent's median per target case against its calibrated time catches it."""
-        board_us = {b["case"]: b["us"] for b in self.ledger.state()["incumbent"].get("board", [])}
-        if res.get("status") != "ok" or not board_us:
+    def sanity(self, res: dict) -> dict:
+        """Results the run must not decide on: from another evaluator or harness than the run was calibrated with,
+        missing a target case, or with the incumbent drifting from its calibrated time (a co-tenant's burst inside
+        a job slows every kernel in it; the before/after checks cannot see it)."""
+        if res.get("status") != "ok":
             return res
+        st = self.ledger.state()
+        for key in ("evaluator_sha", "harness_sha"):
+            if st.get(key) and res.get(key) and res[key] != st[key]:
+                return {"status": "invalid", "reason": f"{key} {res[key]} is not the run's {st[key]}: the evaluator "
+                                                       f"or the harness changed; recalibrate with `kforge noise`"}
+        board_us = {b["case"]: b["us"] for b in st["incumbent"].get("board", []) if b.get("target")}
+        if not board_us or not res.get("timings"):
+            return res
+        missing = sorted(c for c in board_us if c not in res["timings"])
+        if missing:
+            return dict(res, status="error", reason=f"target cases missing from the result: {missing}")
         drift = [median([r["inc_us"] for r in t["runs"]]) / board_us[c] - 1
-                 for c, t in res.get("timings", {}).items() if t.get("target") and t.get("runs") and c in board_us]
+                 for c, t in res["timings"].items() if c in board_us and t.get("runs")]
         if drift and median(drift) > DRIFT:
             return dict(res, status="contaminated",
                         reason=f"incumbent ran {median(drift):+.1%} against its calibration: GPU contention?")
@@ -218,13 +259,15 @@ class Loop:
         res = self.evaluate("noise", self.path(inc["dir"]), self.path(inc["dir"]), "aa", op.gates.confirm_repeats)
         if res.get("status") != "ok":
             raise RuntimeError(f"calibration failed: {res.get('status')}: {str(res.get('reason'))[:500]}")
-        noise = {c: max(abs(s - 1) for s in runs) for c, runs in speedups(res["timings"]).items() if runs}
-
+        # twice the median deviation: one clock step in one run must not widen a case's tolerance for the whole run
+        noise = {c: 2 * median([abs(s - 1) for s in runs]) for c, runs in speedups(res["timings"]).items() if runs}
         isa_text = isa.table(res.get("build", {}).get("inc", {}).get("resources", {}))
 
         def save(s):
             s["noise"] = noise
+            s["evaluator_sha"], s["harness_sha"] = res.get("evaluator_sha"), res.get("harness_sha")
             s["incumbent"].update(board=board(res), score_us=score_us(res, "inc_us"), isa=isa_text)
+            s["incumbent"].setdefault("perf_id", s["incumbent"]["id"])
 
         self.ledger.update_state(save)
         self.log(f"calibrated: noise {json.dumps({k: round(v, 4) for k, v in noise.items()})}")
@@ -244,7 +287,7 @@ class Loop:
                     continue
                 self.ledger.update_state(lambda s, i=item.id: s["inbox_done"].append(i))
                 file = self.dir / "inbox" / item.file if item.file else None
-                return Task(Beam("human", "human"), inc, idea=item.text, file=file)
+                return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id)
             rows = self.ledger.rows()
             avail = {b.name for b in cfg.beams
                      if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))}
@@ -261,6 +304,21 @@ class Loop:
             return Task(beam, parent)
 
     # -- one attempt
+    def wrappers(self) -> dict:
+        """The agent's tools: scripts outside every attempt directory (an agent can rewrite its own files), with the
+        run baked in, run by Python in isolated mode (no current directory on sys.path)."""
+        bindir = self.dir / "bin"
+        bindir.mkdir(exist_ok=True)
+        out = {}
+        for name in ("compile", "check", "bench"):
+            w = bindir / name
+            body = f'#!/bin/sh\nexec "{sys.executable}" -I -m kforge.cli {name} --run "{self.dir}" --attempt "$PWD"\n'
+            if not w.exists() or w.read_text() != body:
+                w.write_text(body)
+                w.chmod(0o555)
+            out[name] = str(w)
+        return out
+
     def _prepare(self, adir: Path, parent_dir: Path) -> None:
         op = self.op
         adir.mkdir(parents=True)
@@ -269,12 +327,9 @@ class Loop:
                 shutil.copyfile(parent_dir / f, adir / f)
         main = Path(op.editable[0])
         shutil.copyfile(parent_dir / main, adir / f"{main.stem}.parent{main.suffix}")
-        (adir / "attempt.json").write_text(json.dumps({"run": str(self.dir), "repo": str(self.repo),
-                                                       "parent_dir": str(parent_dir)}))
-        for name in ("compile", "check", "bench"):
-            w = adir / name
-            w.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m kforge.cli {name} "{adir}" "$@"\n')
-            w.chmod(0o755)
+        meta = self.dir / "meta"
+        meta.mkdir(exist_ok=True)
+        (meta / f"{adir.name}.json").write_text(json.dumps({"parent_dir": str(parent_dir)}))
 
     def _parent_isa(self, parent: dict) -> str:
         inc = self.ledger.state()["incumbent"]
@@ -295,6 +350,7 @@ class Loop:
         ctx = PromptCtx(
             attempt_id=aid, beam=task.beam, parent=task.parent, idea=task.idea,
             rules=(self.repo / "prompts" / "attempt.md").read_text(), contract=(op.root / "CONTRACT.md").read_text(),
+            tools=self.wrappers(),
             board=st["incumbent"].get("board", []), parent_isa=self._parent_isa(task.parent),
             parent_reasons=prow.get("reasons", []), rows=rows,
             graveyard=[ln for ln in grave.read_text().splitlines() if ln.startswith("- ")] if grave.exists() else [],
@@ -305,11 +361,12 @@ class Loop:
     def run_task(self, task: Task) -> dict:
         aid = self.ledger.next_id()
         row = {"id": aid, "beam": task.beam.name, "kind": task.beam.kind, "parent": task.parent["id"],
-               "dir": f"attempts/{aid}", "started": now(), "idea": task.idea}
+               "dir": f"attempts/{aid}", "started": now(), "idea": task.idea, "inbox_item": task.item}
         try:
             return self._attempt(row, task)
         except Exception as e:  # noqa: BLE001 - logged as an inconclusive attempt; the run goes on
             self.log(f"{aid}: loop error\n{traceback.format_exc()}")
+            row["infra"] = True
             return self._finish(row, Verdict("inconclusive", reasons=[f"loop error: {type(e).__name__}: {e}"]),
                                 bury=False)
 
@@ -331,7 +388,12 @@ class Loop:
                 row.update(idea=a.get("idea", "") or task.idea, expected_gain_pct=a.get("expected_gain_pct"),
                            arithmetic=a.get("arithmetic", ""), tags=a.get("tags", []), risk=a.get("risk", ""))
             if not res.ok:
-                return self._finish(row, Verdict("inconclusive", reasons=[f"agent: {res.error}"]))
+                parent = self.path(task.parent["dir"])
+                if not diff(parent, adir, self.op.editable)[1]:
+                    row["infra"] = not res.cost_usd       # no answer and no spend: the API was not reachable
+                    return self._finish(row, Verdict("inconclusive", reasons=[f"agent: {res.error}"]), bury=False)
+                row["idea"] = row.get("idea") or f"(the agent ended without an answer: {res.error[:120]})"
+                self.log(f"{aid}: agent ended without an answer ({res.error[:80]}); evaluating its kernel anyway")
         return self._judge(row, adir, task)
 
     def _judge(self, row: dict, adir: Path, task: Task) -> dict:
@@ -344,20 +406,37 @@ class Loop:
         if not patch:
             return self._finish(row, Verdict("neutral", reasons=["no change to the incumbent"]), bury=False)
         tidy = task.beam.kind == "tidy"
+
+        def keep(v: Verdict) -> bool:
+            if not tidy:
+                return v.promote
+            same = v.objective is not None and v.objective >= -equal_tol(op.gates, self._target_noise())
+            return v.verdict in ("win", "simpler", "neutral") and same
+
         res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats)
+        row["infra"] = res.get("status") in ("error", "gpu_busy", "contaminated")
         v = decide(res, op.gates, st["noise"], dlines)
         row.update(score_us=score_us(res), explore=v.verdict)
-        if v.promote or (tidy and v.verdict == "neutral"):
-            res = hide(self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats))
-            v = decide(res, op.gates, st["noise"], dlines)
-            if v.promote or (tidy and v.verdict == "neutral"):
+        if keep(v):
+            raw = self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats)
+            row["infra"] = raw.get("status") in ("error", "gpu_busy", "contaminated")
+            v = decide(raw, op.gates, st["noise"], dlines)
+            if keep(v):
                 with self.sched:
-                    if self.ledger.state()["incumbent"]["id"] != inc["id"]:
+                    now_inc = self.ledger.state()["incumbent"]
+                    if now_inc.get("perf_id", now_inc["id"]) != inc.get("perf_id", inc["id"]) or \
+                            (tidy and now_inc["id"] != task.parent["id"]):
                         v = Verdict("near_miss", v.objective, v.per_case,
                                     ["the incumbent changed during evaluation; build on it against the new one"])
                     else:
-                        self._promote(row, adir, res, tidy)
+                        self._promote(row, adir, raw, tidy)
+            v = scrub(v, hidden_alias(raw))
         return self._finish(row, v)
+
+    def _target_noise(self) -> float:
+        noise, board_ = self.ledger.state()["noise"], self.ledger.state()["incumbent"].get("board", [])
+        values = [noise[b["case"]] for b in board_ if b.get("target") and b["case"] in noise]
+        return median(values) if values else 0.0
 
     def _promote(self, row: dict, adir: Path, res: dict, tidy: bool) -> None:
         op, st = self.op, self.ledger.state()
@@ -382,8 +461,9 @@ class Loop:
 
         def save(s):
             s["incumbent"] = {"id": row["id"], "dir": str(cdir.relative_to(self.dir)) if cdir.is_relative_to(self.dir)
-                              else str(cdir), "board": board(res) or old.get("board", []),
+                              else str(cdir), "board": board(res, "cand_us") or old.get("board", []),
                               "score_us": score_us(res) or old.get("score_us"),
+                              "perf_id": old.get("perf_id", old["id"]) if tidy else row["id"],
                               "isa": isa.table(res.get("build", {}).get("cand", {}).get("resources", {}))}
             if not tidy:
                 s["promotions"] += 1
@@ -415,6 +495,8 @@ class Loop:
 
         def count(s):
             s["since_promotion"] = 0 if row.get("promoted") else s["since_promotion"] + 1
+            if v.verdict == "inconclusive" and row.get("infra") and row.get("inbox_item") in s["inbox_done"]:
+                s["inbox_done"].remove(row["inbox_item"])      # the idea was never really tried: queue it again
 
         st = self.ledger.update_state(count)
         obj = f" {v.objective:+.2%}" if v.objective is not None else ""
@@ -447,8 +529,9 @@ class Loop:
             self.log("GPU host ready again")
 
     def backoff(self, row: dict, poll_s: float = POLL_S) -> None:
-        """After inconclusive attempts in a row (API outage, harness trouble), wait 1, 2, 4 ... up to 30 minutes."""
-        if row.get("verdict") != "inconclusive":
+        """After infrastructure failures in a row (API outage, host or harness trouble), wait 1, 2, 4 ... up to 30
+        minutes. A kernel that fails, or an agent out of budget, is not an outage."""
+        if not (row.get("verdict") == "inconclusive" and row.get("infra")):
             self.failures = 0
             return
         self.failures += 1
@@ -473,16 +556,22 @@ class Loop:
                     budget[0] -= 1
                     return budget[0] >= 0
 
+            def refund():
+                with self.sched:
+                    budget[0] += 1
+
             def worker():
                 while not self.stopped() and take():
-                    self.wait_while_paused(poll_s)
-                    self.wait_for_host(poll_s)
-                    if self.stopped():
-                        return
                     try:
+                        self.wait_while_paused(poll_s)
+                        self.wait_for_host(poll_s)
+                        if self.stopped():
+                            return
                         self.backoff(self.run_task(self.next_task()), poll_s)
-                    except Exception:  # noqa: BLE001 - one broken attempt must not end a long run
-                        self.log("loop error:\n" + traceback.format_exc())
+                    except Exception:  # noqa: BLE001 - a bad config edit or a bug: log, wait, try again
+                        self.log("loop error (attempt not counted):\n" + traceback.format_exc())
+                        refund()
+                        self.backoff({"verdict": "inconclusive", "infra": True}, poll_s)
 
             threads = [threading.Thread(target=worker) for _ in range(max(1, self.cfg.parallel))]
             for t in threads:

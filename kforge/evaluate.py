@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import subprocess
 import time
 from pathlib import Path
 
@@ -12,6 +13,9 @@ from .node.job import evaluator_sha
 from .transport import Transport, TransportError, make_transport
 
 PACKAGE_DIRS = ("kforge", "ops")
+DEADLINE_S = {"compile": 1200, "quick": 900, "bench": 900, "explore": 3600, "confirm": 3 * 3600, "noise": 3 * 3600,
+              "bakeoff": 6 * 3600}
+POLL_FAILURES = 6           # consecutive failed polls before a job is given up (kubectl hiccups are common)
 SKIP = ("__pycache__", ".pytest_cache", "bakeoff", "scout")
 SKIP_PREFIX = ("repro-", "selftest-")          # outputs written next to checkpoints and ops
 
@@ -84,7 +88,7 @@ def _editable(src_dir: Path, op: Op) -> dict:
 
 
 def submit(repo: Path, op: Op, host: Host, job_id: str, mode: str, cand_dir: Path, inc_dir: Path | None,
-           out_dir: Path, cases: list, repeats: int, poll_s: float = 10, timeout_s: float = 4 * 3600,
+           out_dir: Path, cases: list, repeats: int, poll_s: float = 10, timeout_s: float | None = None,
            transport: Transport | None = None, extra: dict | None = None) -> dict:
     """Run one node job; returns the node's result dict, or a status error/invalid dict. Never raises on the
     remote side failing: an unusable result is an inconclusive verdict, not a crash of the loop."""
@@ -109,22 +113,31 @@ def submit(repo: Path, op: Op, host: Host, job_id: str, mode: str, cand_dir: Pat
                       f"-m kforge.node run {shlex.quote(jd)} > {shlex.quote(jd)}/stdout.log 2>&1 < /dev/null & "
                       f"echo $!").strip().splitlines()[-1]
         q = shlex.quote(jd)
-        deadline = time.time() + timeout_s
+        deadline = time.time() + (timeout_s or DEADLINE_S.get(mode, 3600))
+        failures = 0
         while True:
-            state = t.check(f"test -f {q}/result.json && echo done || (kill -0 {pid} 2>/dev/null && echo running "
-                            f"|| echo dead)").strip()
+            try:
+                state = t.check(f"test -f {q}/result.json && echo done || (kill -0 {pid} 2>/dev/null && echo running "
+                                f"|| echo dead)", timeout=120).strip()
+                failures = 0
+            except (TransportError, subprocess.TimeoutExpired):
+                failures += 1
+                state = "unreachable" if failures >= POLL_FAILURES else "running"
             if state == "done":
                 break
-            if state == "dead" or time.time() > deadline:
-                tail = t.run(f"tail -c 3000 {q}/stdout.log")[1]
-                return {"status": "error", "reason": f"node job {state}: {tail}"}
+            if state in ("dead", "unreachable") or time.time() > deadline:
+                if state != "dead":     # a job we stop waiting for must not keep the GPU
+                    t.run(f"kill -TERM -- -{pid} 2>/dev/null || kill -TERM {pid} 2>/dev/null", timeout=60)
+                tail = t.run(f"tail -c 3000 {q}/stdout.log", timeout=60)[1]
+                why = "timed out" if state == "running" else state
+                return {"status": "error", "reason": f"node job {why}: {tail}"}
             time.sleep(poll_s)
         raw = t.fetch(f"{jd}/result.json")
         for name in ("node.log", "stdout.log"):
             rc, text, _ = t.run(f"tail -c 200000 {q}/{name}")
             if rc == 0:
                 (out_dir / name).write_text(text)
-    except (TransportError, OSError, TimeoutError) as e:
+    except (TransportError, OSError, TimeoutError, subprocess.TimeoutExpired) as e:
         return {"status": "error", "reason": f"transport: {e}"}
     (out_dir / "result.json").write_bytes(raw)
     res = json.loads(raw)

@@ -67,7 +67,7 @@ def _rocm_smi(index: int) -> dict:
 
 def state(index: int) -> dict:
     errors = []
-    for probe in (_sysfs, _rocm_smi):
+    for probe in (_sysfs,):                 # fail closed: rocm-smi numbers GPUs in PCI order, not HIP order
         try:
             return probe(index)
         except Exception as e:  # noqa: BLE001 - try the next probe, report all if none works

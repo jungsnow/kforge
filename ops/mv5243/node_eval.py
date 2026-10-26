@@ -8,6 +8,7 @@ node_edge.py), so a faulting kernel cannot kill the job and the GPU is released 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 CAND, INC, WARM = "kf_cand", "kf_inc", "kf_warm"
 ALWAYS_OK = ("__amd_rocclr_",)          # hipMemsetAsync / hipMemcpyAsync blits
 # A process that dies like this while the incumbent (which passed these runs before) shares it: blame the candidate.
+TIMEOUT = "harness timed out"
 CRASH = re.compile(r"memory access fault|illegal memory access|hipError|core dumped|segmentation fault|SIGSEGV|SIGABRT",
                    re.I)
 
@@ -57,11 +59,45 @@ def floors(row: dict, cfg: dict) -> tuple:
     return floor, sol
 
 
-def identity(rows: list, globals_: list) -> dict:
-    """Every kernel the candidate's timed call launched must be one kernel.cu defines (or a rocclr blit)."""
+def symbol_base(mangled: str) -> str:
+    """Function name of a kernel symbol: `_ZN12_GLOBAL__N_125sparse_mla_prefill_kernelILi2E...` -> the last
+    <length><identifier> of the nested name; an unmangled (extern "C") symbol is its own name."""
+    if not mangled.startswith("_Z"):
+        return mangled.split(".")[0]
+    i, name = 3 if mangled.startswith("_ZN") else 2, ""
+    while i < len(mangled) and mangled[i].isdigit():
+        j = i
+        while mangled[j].isdigit():
+            j += 1
+        n = int(mangled[i:j])
+        name, i = mangled[j:j + n], j + n
+    return name
+
+
+def launched_base(name: str) -> str:
+    """Function name in a profiler kernel name: `void (anonymous namespace)::k<2, 8>(...) [clone .kd]` -> `k`."""
+    head, depth, out = name.split("(", 1)[0] if not name.startswith("void (") else name, 0, ""
+    if name.startswith("void ("):                       # "void (anonymous namespace)::k<..>(args)"
+        head = name[len("void "):]
+        head = re.sub(r"^\(anonymous namespace\)", "", head)
+        head = head.split("(", 1)[0]
+    for ch in head:                                     # drop template arguments, nested ones included
+        depth += ch == "<"
+        if depth == 0:
+            out += ch
+        depth -= ch == ">"
+    return out.split()[-1].split("::")[-1] if out.split() else ""
+
+
+def identity(rows: list, symbols) -> dict:
+    """Every kernel the candidate's timed call launched must be one its own code object defines (exact function
+    name), or a rocclr blit."""
+    allowed = {symbol_base(s) for s in symbols}
+    if not allowed:
+        return {"ok": False, "detail": "no kernel symbols found in the candidate's build"}
     bad = sorted({n for r in rows if r.get("candidate") == CAND for n in (r.get("kernel_names") or [])
-                  if not n.startswith(ALWAYS_OK) and not any(g in n for g in globals_)})
-    return {"ok": not bad, "detail": f"launched kernels not defined in kernel.cu: {bad[:5]}" if bad else ""}
+                  if not n.startswith(ALWAYS_OK) and launched_base(n) not in allowed})
+    return {"ok": not bad, "detail": f"launched kernels the candidate does not define: {bad[:5]}" if bad else ""}
 
 
 def merge(rows: list, run: int, set_: str, targets: list, cfg: dict, timings: dict, checks: list) -> str:
@@ -125,7 +161,7 @@ def harness(job, modules: list, argv: list, tag: str, adapters: list = (), warm=
                            cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
                            timeout=job.cfg.get("harness_timeout_s", 2700))
     except subprocess.TimeoutExpired:
-        return [], "harness timed out"
+        return [], TIMEOUT
     (d / "stdout.log").write_text(p.stdout)
     (d / "stderr.log").write_text(p.stderr)
     rows = [json.loads(ln) for f in sorted(d.rglob("time_*.jsonl")) for ln in f.read_text().splitlines()
@@ -178,9 +214,9 @@ def evaluate(job) -> dict:
         if job.mode == "quick" or not all(c["passed"] for c in out["checks"]):
             if job.mode == "quick":
                 rows, err = harness(job, [(CAND, cand), (INC, inc)],
-                                    harness_argv("check", "sweep", [8192], "P8K_s0", [CAND, INC], True), "quick")
+                                    harness_argv("check", "trace", [8192], "P8K_s20", [CAND, INC], True), "quick")
                 if err and not rows:
-                    out["checks"].append({"case": "P8K_s0", "set": "visible", "passed": False, "note": err})
+                    out["checks"].append({"case": "P8K_s20", "set": "visible", "passed": False, "note": err})
                 else:
                     merge(rows, 0, "visible", [], job.cfg, {}, out["checks"])
             return {**out, "status": "ok"}
@@ -192,21 +228,36 @@ def measure(job, cand, inc) -> dict:
     plan = [("visible", "trace", cfg["isls"], ",".join(job.cases))]
     if job.mode in ("confirm", "noise") and job.confirm.get("hidden_isls"):
         plan.append(("hidden", "sweep", job.confirm["hidden_isls"], "all"))
+    # The candidate goes first in run 0 for half the jobs, so an odd number of runs carries no order bias.
+    start = int(hashlib.sha1(job.id.encode()).hexdigest(), 16) % 2
     for set_, window, isls, cases in plan:
+        # Correctness in a process of its own: the fp32 reference's heavy GPU work perturbs whatever is timed after it.
+        rows, err = harness(job, [(CAND, cand), (INC, inc)], harness_argv("check", window, isls, cases, [CAND, INC],
+                                                                          True), f"{set_}-check")
+        if err and (CRASH.search(err) or not any(x.get("candidate") == CAND for x in rows)) and err != TIMEOUT:
+            checks.append({"case": f"{set_} check", "set": set_, "passed": False, "note": err})
+            return {"status": "ok", "timings": timings, "checks": checks, "identity": {"ok": True, "detail": ""}}
+        bad = merge(rows, 0, set_, list(job.cases), cfg, {}, checks)
+        if bad or err:
+            return {"status": "error", "reason": bad or err, "timings": timings, "checks": checks}
+        if not all(c["passed"] for c in checks):
+            return {"status": "ok", "timings": timings, "checks": checks, "identity": {"ok": True, "detail": ""}}
         for r in range(job.repeats):
-            order = [(CAND, cand), (INC, inc)] if r % 2 == 0 else [(INC, inc), (CAND, cand)]
+            order = [(CAND, cand), (INC, inc)] if (r + start) % 2 == 0 else [(INC, inc), (CAND, cand)]
             names = [a for a, _ in order]
-            rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, r == 0), f"{set_}-r{r}",
+            rows, err = harness(job, order, harness_argv("time", window, isls, cases, names, False), f"{set_}-r{r}",
                                 warm=inc)
             all_rows += rows
+            if err == TIMEOUT:
+                return {"status": "error", "reason": f"{set_} run {r}: {err}", "timings": timings, "checks": checks}
             if err and (CRASH.search(err) or not any(x.get("candidate") == CAND for x in rows)):
                 checks.append({"case": f"{set_} run {r}", "set": set_, "passed": False, "note": err})
-                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
-            bad = merge(rows, r, set_, list(job.cases), cfg, timings, checks)
-            if bad or (err and r == 0):
+                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.resources)}
+            bad = merge(rows, r + 1, set_, list(job.cases), cfg, timings, checks)
+            if bad or err:
                 return {"status": "error", "reason": bad or err, "timings": timings, "checks": checks}
             if not all(c["passed"] for c in checks):
-                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+                return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.resources)}
     if job.mode in ("confirm", "noise") and cfg.get("prod"):
         add_prod(job, inc, plan, timings)
     if job.mode == "confirm":
@@ -220,7 +271,7 @@ def measure(job, cand, inc) -> dict:
                 checks.append({"case": f"hidden check {i}", "set": "hidden", "passed": False, "note": err})
             elif bad := merge(rows, 0, "hidden", [], cfg, {}, checks):
                 return {"status": "error", "reason": bad, "timings": timings, "checks": checks}
-    return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.globals)}
+    return {"status": "ok", "timings": timings, "checks": checks, "identity": identity(all_rows, cand.resources)}
 
 
 def add_prod(job, inc, plan: list, timings: dict) -> None:
@@ -269,3 +320,12 @@ def bakeoff(job) -> dict:
             "bytes_model", "run")
     return {"status": "ok" if rows else "error", "reason": "; ".join(errors), "vendor_status": status,
             "rows": [{k: x.get(k) for k in keep} for x in rows]}
+
+
+def prebuild(job) -> None:
+    """Called by the node job before it takes the GPU lock: builds are CPU work and must not hold the GPU."""
+    if job.mode == "bakeoff":
+        return
+    for d in (job.cand, job.inc):
+        if (d / "kernel.cu").exists():
+            build(job, d)

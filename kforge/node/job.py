@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import time
 import traceback
 from contextlib import nullcontext
@@ -18,6 +19,7 @@ from pathlib import Path
 from . import gpu
 
 GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff")
+LOCK_WAIT_S = {"quick": 420, "bench": 420}       # an agent's own jobs give up sooner than the run's evaluations
 RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
 
 
@@ -26,6 +28,26 @@ def evaluator_files(root: Path, op: str) -> list:
     files = sorted(p for p in (root / "kforge" / "node").rglob("*.py") if "__pycache__" not in p.parts)
     files += sorted((root / "ops" / op).glob("node_*.py")) + sorted((root / "ops" / op).glob("binding.*"))
     return files
+
+
+def harness_sha(cfg: dict) -> str | None:
+    """Hash of the op's external harness sources (cfg["optests"]): its edits change the clock or the reference."""
+    d = Path(cfg.get("optests", ""))
+    if not cfg.get("optests") or not d.exists():
+        return None
+    h = hashlib.sha256()
+    for p in sorted(list(d.glob("common/*.py")) + list(d.glob("ops/*.py"))):
+        h.update(p.relative_to(d).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def prune(root: Path, keep: int) -> None:
+    """Keep the newest `keep` entries of a directory (old job dirs, old builds)."""
+    if not root.exists():
+        return
+    entries = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in entries[keep:]:
+        shutil.rmtree(p, ignore_errors=True)
 
 
 def evaluator_sha(root: Path, op: str) -> str:
@@ -97,12 +119,15 @@ def run(job_dir: Path, root: Path) -> dict:
               dir=job_dir, cache=Path(spec.get("cache") or root.parent / "cache"), gpu=int(spec.get("gpu", 0)),
               cases=spec.get("cases", []), repeats=int(spec.get("repeats", 1)), cfg=spec.get("cfg", {}),
               confirm=spec.get("confirm", {}), extra=spec.get("extra", {}))
-    res = {"job": job.id, "mode": job.mode, "evaluator_sha": evaluator_sha(root, job.op), "status": "error",
-           "started": _now()}
+    res = {"job": job.id, "mode": job.mode, "evaluator_sha": evaluator_sha(root, job.op),
+           "harness_sha": harness_sha(job.cfg), "status": "error", "started": _now()}
     gate = spec.get("gate", True) and job.mode in GPU_MODES
     try:
+        mod = _load_node_eval(root, job.op)
+        if hasattr(mod, "prebuild"):
+            mod.prebuild(job)                    # CPU work: done before the GPU lock is taken
         # Lock first: our own jobs queue on the lock, so the idle check below only ever sees other tenants.
-        with gpu.lock(job.gpu) if gate else nullcontext():
+        with gpu.lock(job.gpu, wait_s=LOCK_WAIT_S.get(job.mode, 1800)) if gate else nullcontext():
             limits = {"max_vram": float(spec.get("max_vram", gpu.MAX_VRAM)),
                       "max_busy": float(spec.get("max_busy", gpu.MAX_BUSY)),
                       "min_free_gb": float(spec.get("min_free_gb", 0))}
@@ -112,7 +137,7 @@ def run(job_dir: Path, root: Path) -> dict:
                 if not gpu.idle(before, **limits):
                     res.update(status="gpu_busy", reason=f"GPU {job.gpu} is not idle at job start: {before}")
                     return _write(job_dir, res)
-            out = _load_node_eval(root, job.op).evaluate(job)
+            out = mod.evaluate(job)
             res.update({k: v for k, v in out.items() if k not in RESERVED})
             res["status"] = out.get("status", "ok")
             if gate:
@@ -124,4 +149,7 @@ def run(job_dir: Path, root: Path) -> dict:
         res.update(status="gpu_busy", reason=str(e))
     except Exception:  # noqa: BLE001 - any evaluator crash is an inconclusive result, with its traceback
         res.update(status="error", reason=traceback.format_exc()[-4000:])
-    return _write(job_dir, res)
+    out = _write(job_dir, res)
+    prune(job_dir.parent, keep=300)
+    prune(job.cache, keep=400)
+    return out

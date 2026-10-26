@@ -1,6 +1,7 @@
 """TASK.md: the only context a fresh attempt agent gets, curated and size-bounded by the harness."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class PromptCtx:
     graveyard: list = field(default_factory=list)      # lines of graveyard.md
     notes: list = field(default_factory=list)          # human notes, oldest first
     reading: list = field(default_factory=list)        # museum.Doc
+    tools: dict = field(default_factory=lambda: {n: f"./{n}" for n in ("compile", "check", "bench")})
 
 
 def render_board(board: list) -> str:
@@ -58,6 +60,12 @@ def _row_line(r: dict) -> str:
     return f"- [{r['id']}] {r['verdict']}{obj}{score}: {r.get('idea', '')}{why}"
 
 
+def graveyard_lines(lines: list) -> list:
+    """Seeded dead ends (ids that are not attempt numbers) always, then the most recent burials."""
+    seeded = [ln for ln in lines if not re.match(r"- \[\d+\]", ln)]
+    return seeded + [ln for ln in lines if ln not in seeded][-LIMITS["graveyard"]:]
+
+
 def _section(title: str, body: str) -> str:
     return f"## {title}\n\n{body.strip() or '(none)'}\n"
 
@@ -66,11 +74,12 @@ FLAGS = (" If you need a compiler flag, put it in `flags.txt` (allowlisted: `-O0
          "`-fno-unroll-loops`, `-ffp-contract=…`, and `-mllvm -amdgpu-…`).")
 
 
-def rules_for(op: Op, rules: str) -> str:
-    """The attempt rules with the op's own file names."""
+def rules_for(op: Op, rules: str, tools: dict | None = None) -> str:
+    """The attempt rules with the op's own file names and the run's tool commands."""
     main = Path(op.editable[0])
+    tools = tools or {n: f"./{n}" for n in ("compile", "check", "bench")}
     return rules.format(main=main.name, parent=f"{main.stem}.parent{main.suffix}",
-                        flags=FLAGS if "flags.txt" in op.editable else "")
+                        flags=FLAGS if "flags.txt" in op.editable else "", **tools)
 
 
 def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
@@ -86,7 +95,7 @@ def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
     parts = [
         f"# Attempt {ctx.attempt_id}: {op.title}\n\nBeam **{b.name}** ({b.kind}), parent `{ctx.parent['id']}`.\n",
         _section("Your job", job),
-        _section("How attempts work", rules_for(op, ctx.rules)),
+        _section("How attempts work", rules_for(op, ctx.rules, ctx.tools)),
         _section("The kernel contract", ctx.contract),
         _section("Where the incumbent stands", render_board(ctx.board) + "\n\nSpeed of light = the time at measured "
                  "peak HBM bandwidth or MFMA rate for the case's useful bytes or FLOPs, whichever is longer."),
@@ -94,7 +103,7 @@ def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
         _section("This beam so far", "\n".join(_row_line(r) for r in beam_rows)),
         _section("Near-misses", "\n".join(_row_line(r) for r in near)),
         _section("Recent promotions", "\n".join(_row_line(r) for r in wins)),
-        _section("Graveyard (do not repeat without new evidence)", "\n".join(ctx.graveyard[-LIMITS["graveyard"]:])),
+        _section("Graveyard (do not repeat without new evidence)", "\n".join(graveyard_lines(ctx.graveyard))),
         _section("Notes from the person running this run", "\n".join(f"- {n}" for n in ctx.notes[-LIMITS["notes"]:])),
         _section("Reading list", reading),
     ]

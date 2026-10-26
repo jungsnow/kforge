@@ -13,7 +13,6 @@ class Gates:
     min_gain: float = 0.01          # objective gain a win must reach (also floored by measured noise)
     max_regress: float = 0.01       # per-case slowdown allowed
     line_cost: float = 0.0005       # extra gain demanded per added line (simplicity criterion)
-    near_miss_floor: float = -0.05  # correct attempts above this objective stay parents
     repeats: int = 3                # timing runs in the explore stage
     confirm_repeats: int = 5
     max_head_cos_diff: float | None = None
