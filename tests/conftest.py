@@ -34,3 +34,12 @@ def repo(tmp_path):
     (tmp_path / "museum").mkdir()
     (tmp_path / "knowledge" / "lessons").mkdir(parents=True)
     return tmp_path
+
+
+@pytest.fixture
+def kb(repo):
+    """The files a prompt needs: the attempt rules and the op contract."""
+    (repo / "prompts").mkdir()
+    (repo / "prompts" / "attempt.md").write_text("RULES")
+    (repo / "ops" / "demo" / "CONTRACT.md").write_text("CONTRACT")
+    return repo

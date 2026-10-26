@@ -100,21 +100,22 @@ def run(job_dir: Path, root: Path) -> dict:
            "started": _now()}
     gate = spec.get("gate", True) and job.mode in GPU_MODES
     try:
-        if gate:
-            before = gpu.state(job.gpu)
-            res["gpu"] = {"before": before}
-            if not gpu.idle(before):
-                res.update(status="gpu_busy", reason=f"GPU {job.gpu} is not idle at job start: {before}")
-                return _write(job_dir, res)
+        # Lock first: our own jobs queue on the lock, so the idle check below only ever sees other tenants.
         with gpu.lock(job.gpu) if gate else nullcontext():
+            if gate:
+                before = gpu.state(job.gpu)
+                res["gpu"] = {"before": before}
+                if not gpu.idle(before):
+                    res.update(status="gpu_busy", reason=f"GPU {job.gpu} is not idle at job start: {before}")
+                    return _write(job_dir, res)
             out = _load_node_eval(root, job.op).evaluate(job)
-        res.update({k: v for k, v in out.items() if k not in RESERVED})
-        res["status"] = out.get("status", "ok")
-        if gate:
-            after = gpu.state(job.gpu)
-            res["gpu"]["after"] = after
-            if res["status"] == "ok" and not gpu.idle(after):
-                res.update(status="contaminated", reason=f"GPU {job.gpu} was busy right after the job: {after}")
+            res.update({k: v for k, v in out.items() if k not in RESERVED})
+            res["status"] = out.get("status", "ok")
+            if gate:
+                after = gpu.state(job.gpu)
+                res["gpu"]["after"] = after
+                if res["status"] == "ok" and not gpu.idle(after):
+                    res.update(status="contaminated", reason=f"GPU {job.gpu} was busy right after the job: {after}")
     except TimeoutError as e:
         res.update(status="gpu_busy", reason=str(e))
     except Exception:  # noqa: BLE001 - any evaluator crash is an inconclusive result, with its traceback

@@ -43,6 +43,7 @@ def test_evaluator_crash_is_an_error_with_traceback(root, tmp_path):
 
 def test_gate_refuses_a_busy_gpu(root, tmp_path, monkeypatch):
     monkeypatch.setattr(gpu, "state", lambda i: {"busy": 0.9, "vram": 0.5, "source": "test"})
+    monkeypatch.setattr(gpu, "lock", lambda i: __import__("contextlib").nullcontext())
     res = job.run(make_job(tmp_path, mode="explore"), root)
     assert res["status"] == "gpu_busy" and res["gpu"]["before"]["busy"] == 0.9
     assert "seen" not in res

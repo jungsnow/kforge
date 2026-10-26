@@ -1,0 +1,152 @@
+import re
+import threading
+import time
+
+import pytest
+
+from kforge import inbox
+from kforge.agent import AgentResult
+from kforge.config import Beam, RunCfg
+from kforge.loop import Loop, init_run
+
+
+def cost(d, tag="cost"):
+    text = (d / "kernel.cu").read_text()
+    m = re.search(rf"// {tag}: (\d+)", text)
+    return float(m.group(1)) if m else None
+
+
+def fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats):
+    text = (cand / "kernel.cu").read_text()
+    if "nobuild" in text:
+        return {"status": "build_fail", "build": {"cand": {"ok": False}}, "reason": "error: expected ';'"}
+    c, i = cost(cand), cost(inc)
+    timings = {"P8K_s20": {"target": True, "floor_us": 10.0,
+                           "runs": [{"cand_us": c, "inc_us": i, "prod_us": 400.0}] * repeats}}
+    if mode == "confirm":
+        h = cost(cand, "hidden") or c
+        timings["H1"] = {"hidden": True, "runs": [{"cand_us": h, "inc_us": cost(inc, "hidden") or i}] * repeats}
+    return {"status": "ok", "build": {"cand": {"ok": True, "resources": {}}}, "identity": {"ok": True},
+            "checks": [{"case": "P8K_s20", "set": "visible", "passed": "broken" not in text}], "timings": timings}
+
+
+class FakeAgent:
+    """Each call writes the next scripted kernel; None means the agent call fails."""
+
+    def __init__(self, *kernels):
+        self.kernels, self.calls = list(kernels), 0
+
+    def __call__(self, adir, cfg, ro_dirs):
+        self.calls += 1
+        k = self.kernels.pop(0)
+        if k is None:
+            return AgentResult(False, error="budget exceeded")
+        (adir / "kernel.cu").write_text(k)
+        return AgentResult(True, answer={"idea": f"idea {self.calls}", "expected_gain_pct": 5, "arithmetic": "x"},
+                           cost_usd=0.5)
+
+
+def make(repo, agent, submit=fake_submit, tidy=False):
+    run = repo / "runs" / "r1"
+    init_run(repo, run, RunCfg(name="r1", op="demo", host="local", tidy=tidy,
+                               beams=[Beam("exploit", "exploit", 2), Beam("nm", "near_miss", 1)]))
+    loop = Loop(repo, run, submit=submit, agent_fn=agent)
+    loop.calibrate()
+    return loop
+
+
+def test_win_is_confirmed_and_promoted(kb):
+    loop = make(kb, FakeAgent("// cost: 90\n__global__ void k() {}\n"))
+    assert loop.ledger.state()["incumbent"]["board"][0]["us"] == 100.0
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[0]
+    assert (row["verdict"], row["promoted"], row["explore"]) == ("win", True, "win")
+    st = loop.ledger.state()
+    assert st["incumbent"]["id"] == "0001" and st["promotions"] == 1
+    ck = loop.dir / st["incumbent"]["dir"]
+    assert ck.name == "01-idea-1" and "cost: 90" in (ck / "kernel.cu").read_text()
+    assert "| P8K_s20 | 100.0 | 90.0 | 1.111x |" in (ck / "NOTES.md").read_text()
+    assert "TASK.md" in {p.name for p in (loop.dir / "attempts" / "0001").iterdir()}
+
+
+def test_failures_and_the_graveyard(kb):
+    loop = make(kb, FakeAgent("// cost: 90 broken\n", "// nobuild\n", None, "// cost: 100\n__global__ void k2() {}\n"))
+    loop.run(4, poll_s=0.01)
+    verdicts = [r["verdict"] for r in loop.ledger.rows()]
+    assert verdicts == ["check_fail", "build_fail", "inconclusive", "neutral"]
+    grave = (loop.dir / "graveyard.md").read_text()
+    assert "[0001]" in grave and "[0004]" in grave
+    assert "[0002]" not in grave and "[0003]" not in grave
+
+
+def test_idea_is_consumed_once_and_try_skips_the_agent(kb, tmp_path):
+    agent = FakeAgent("// cost: 99\n", "// cost: 101\n")
+    loop = make(kb, agent)
+    inbox.add(loop.dir, "idea", "use 32x32x8 MFMA")
+    mine = tmp_path / "mine.cu"
+    mine.write_text("// cost: 80\n")
+    inbox.add(loop.dir, "try", "hand-written ring", file=mine)
+    inbox.add(loop.dir, "note", "focus on 100K")
+    loop.run(3, poll_s=0.01)
+    rows = loop.ledger.rows()
+    assert [r["kind"] for r in rows] == ["human", "human", "exploit"]
+    assert rows[1]["source"] == "human" and rows[1]["verdict"] == "win"
+    assert agent.calls == 2
+    assert "focus on 100K" in (loop.dir / "attempts" / "0003" / "TASK.md").read_text()
+
+
+def test_hidden_regression_blocks_promotion_without_naming_the_case(kb):
+    loop = make(kb, FakeAgent("// cost: 90\n// hidden: 130\n"))
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[0]
+    assert (row["explore"], row["verdict"]) == ("win", "near_miss")
+    assert "hidden-1" in row["reasons"][0] and "H1" not in str(row)
+    assert loop.ledger.state()["incumbent"]["id"] == "ckpt-00-base"
+
+
+def test_promotion_race_demotes_the_late_winner(kb):
+    def racing_submit(job_id, mode, cand, inc, out_dir, cases, repeats):
+        if mode == "confirm":
+            loop.ledger.update_state(lambda s: s["incumbent"].update(id="0999"))
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    loop = make(kb, FakeAgent("// cost: 90\n"), submit=racing_submit)
+    loop.run(1, poll_s=0.01)
+    row = loop.ledger.rows()[0]
+    assert row["verdict"] == "near_miss" and "incumbent changed" in row["reasons"][0]
+
+
+def test_stop_and_pause(kb):
+    loop = make(kb, FakeAgent("// cost: 90\n"))
+    (loop.dir / "STOP").touch()
+    loop.run(3, poll_s=0.01)
+    assert loop.ledger.rows() == []
+    (loop.dir / "STOP").unlink()
+    (loop.dir / "PAUSE").touch()
+    t = threading.Thread(target=loop.run, args=(1, 0.01))
+    t.start()
+    time.sleep(0.2)
+    assert loop.ledger.rows() == []
+    (loop.dir / "PAUSE").unlink()
+    t.join(5)
+    assert len(loop.ledger.rows()) == 1
+
+
+def test_tidy_follows_a_promotion(kb):
+    loop = make(kb, FakeAgent("// cost: 90\nint  x ;\n", "// cost: 90\n// why: keep it short\nint x;\n"), tidy=True)
+    loop.run(2, poll_s=0.01)
+    rows = loop.ledger.rows()
+    assert [r["kind"] for r in rows] == ["exploit", "tidy"]
+    assert rows[1]["verdict"] == "neutral" and rows[1]["promoted"]
+    st = loop.ledger.state()
+    ck = loop.dir / st["incumbent"]["dir"]
+    assert st["promotions"] == 1 and ck.name == "01-idea-1"
+    assert "why: keep it short" in (ck / "kernel.cu").read_text()
+    assert (ck / "kernel.raw.cu").read_text() == "// cost: 90\nint  x ;\n"
+
+
+def test_one_loop_per_run(kb):
+    loop = make(kb, FakeAgent())
+    (loop.dir / "loop.pid").write_text("1")
+    with pytest.raises(RuntimeError, match="already runs"):
+        loop.run(1)
