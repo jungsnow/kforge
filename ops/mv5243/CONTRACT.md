@@ -29,8 +29,9 @@ void glm53flash_sparse_mla_prefill(torch::Tensor q, torch::Tensor kv, torch::Ten
   chunk, causal and ragged.
   - A row at position p has min(p + 1, 2048) keys.
   - The rows of one request share most of their keys, and the indexer picks runs of 4 contiguous tokens.
-- Timing is aiter perftest device time, cache-cold: the KV pool is rotated. The candidate and the incumbent are
-  timed in the same process.
+- Timing is aiter perftest device time over repeated calls with the same inputs: at these sizes the harness does
+  not rotate them. The candidate and the incumbent are timed in the same process, writing the same output buffer.
+- Every call must do the whole computation. Caching results or work across calls is not allowed.
 - Other shapes, seeds and inputs that you cannot see are run before anything is promoted.
 
 ### Correctness
