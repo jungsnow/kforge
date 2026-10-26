@@ -45,7 +45,7 @@ def test_advise_copies_the_proposal(kb, monkeypatch, capsys):
     from kforge.loop import Loop, init_run
     run = kb / "runs" / "r1"
     init_run(kb, run, RunCfg(name="r1", op="demo", host="local", tidy=False, beams=[Beam("exploit", "exploit")]))
-    loop = Loop(kb, run, submit=fake_submit, agent_fn=FakeAgent("// cost: 90\n"))
+    loop = Loop(kb, run, submit=fake_submit, agent_fn=FakeAgent("// cost: 90\n"), reachable=lambda: True)
     loop.calibrate()
     loop.run(1, poll_s=0.01)
     (kb / "prompts" / "advise.md").write_text("ADVISE")

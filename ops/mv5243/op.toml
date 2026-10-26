@@ -9,7 +9,7 @@ editable = ["kernel.cu", "flags.txt"]
 tags = ["gfx942", "hip", "attention", "sparse-mla", "prefill", "gather", "memory", "kv-reuse-across-heads",
         "xcd-remap", "lds-double-buffer", "register-ring-prefetch", "lazy-rescale", "mfma-16x16x16",
         "mfma-vgpr-form", "power"]
-start = "checkpoints/00-e04f7d91"
+start = "checkpoints/01-ff3aa1de"
 # MV-5181 prefill trace window: steps 20-24 of ISL 8K and 100K, one 16384-token chunk each.
 target_cases = ["P8K_s2[0-4]", "P100k_s2[0-4]"]
 

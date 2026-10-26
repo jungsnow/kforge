@@ -103,10 +103,12 @@ def run(job_dir: Path, root: Path) -> dict:
     try:
         # Lock first: our own jobs queue on the lock, so the idle check below only ever sees other tenants.
         with gpu.lock(job.gpu) if gate else nullcontext():
+            limits = {"max_vram": float(spec.get("max_vram", gpu.MAX_VRAM)),
+                      "max_busy": float(spec.get("max_busy", gpu.MAX_BUSY))}
             if gate:
                 before = gpu.state(job.gpu)
-                res["gpu"] = {"before": before}
-                if not gpu.idle(before):
+                res["gpu"] = {"before": before, "limits": limits}
+                if not gpu.idle(before, **limits):
                     res.update(status="gpu_busy", reason=f"GPU {job.gpu} is not idle at job start: {before}")
                     return _write(job_dir, res)
             out = _load_node_eval(root, job.op).evaluate(job)
@@ -115,7 +117,7 @@ def run(job_dir: Path, root: Path) -> dict:
             if gate:
                 after = gpu.state(job.gpu)
                 res["gpu"]["after"] = after
-                if res["status"] == "ok" and not gpu.idle(after):
+                if res["status"] == "ok" and not gpu.idle(after, **limits):
                     res.update(status="contaminated", reason=f"GPU {job.gpu} was busy right after the job: {after}")
     except TimeoutError as e:
         res.update(status="gpu_busy", reason=str(e))

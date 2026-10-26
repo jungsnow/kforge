@@ -25,6 +25,7 @@ from .prompt import PromptCtx, build_task
 BURY = ("check_fail", "regress", "neutral")      # evidence that an idea does not work; never inconclusive results
                                                  # (structural beams: only check_fail; slower steps are their lineage)
 POLL_S = 10
+BUSY = ("gpu_busy", "contaminated")              # someone else's work: evaluate the same candidate again later
 
 
 @dataclass
@@ -125,13 +126,16 @@ def init_run(repo: Path, run_dir: Path, cfg: RunCfg) -> None:
 
 
 class Loop:
-    def __init__(self, repo: Path, run_dir: Path, submit=None, agent_fn=None):
+    def __init__(self, repo: Path, run_dir: Path, submit=None, agent_fn=None, reachable=None):
         self.repo, self.dir = Path(repo), Path(run_dir)
         self.ledger = Ledger(self.dir)
         self.submit = submit or self._remote_submit
         self.agent_fn = agent_fn or self._claude
+        self.reachable = reachable or (lambda: evaluate.reachable(load_hosts(self.repo)[self.cfg.host]))
         self.sched = threading.RLock()       # scheduling and promotion
         self.gpu = threading.Lock()          # one evaluation at a time per run (the node also flocks the GPU)
+        self.busy_wait_s, self.busy_tries = 300, 12     # a GPU taken by someone else: up to an hour of retries
+        self.failures = 0                    # consecutive inconclusive attempts, for the backoff
 
     # -- config, re-read on every use so a person can edit run.toml mid-run
     @property
@@ -164,14 +168,22 @@ class Loop:
         return [self.repo / d for d in ("museum", "knowledge", "third_party") if (self.repo / d).exists()]
 
     def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int) -> dict:
-        out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}"
-        job_id = f"{self.dir.name}-{tag}-{mode}-{datetime.now().strftime('%H%M%S')}"
-        with self.gpu:
-            self.log(f"{tag}: {mode} on {self.cfg.host}")
-            return self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
+        """One node job; if the GPU is busy with someone else's work, the same candidate waits and tries again."""
+        for attempt in range(1, self.busy_tries + 1):
+            out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
+            job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
+            with self.gpu:
+                self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
+                res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
+            if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
+                return res
+            self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
+            time.sleep(self.busy_wait_s)
+        return res
 
     # -- calibration: A/A against itself gives the noise per case and the scoreboard
     def calibrate(self) -> dict:
+        self.wait_for_host()
         op, inc = self.op, self.ledger.state()["incumbent"]
         res = self.evaluate("noise", self.path(inc["dir"]), self.path(inc["dir"]), "aa", op.gates.confirm_repeats)
         if res.get("status") != "ok":
@@ -387,6 +399,27 @@ class Loop:
                 said = True
             time.sleep(poll_s)
 
+    def wait_for_host(self, poll_s: float = POLL_S) -> None:
+        """Spend no agent call while the GPU host cannot be reached (VPN down, laptop asleep, pod restarting)."""
+        said = False
+        while not self.stopped() and not self.reachable():
+            if not said:
+                self.log("GPU host unreachable; waiting")
+                said = True
+            time.sleep(poll_s * 6)
+
+    def backoff(self, row: dict, poll_s: float = POLL_S) -> None:
+        """After inconclusive attempts in a row (API outage, harness trouble), wait 1, 2, 4 ... up to 30 minutes."""
+        if row.get("verdict") != "inconclusive":
+            self.failures = 0
+            return
+        self.failures += 1
+        wait = min(poll_s * 6 * 2 ** (self.failures - 1), 1800)
+        self.log(f"{self.failures} inconclusive attempt(s) in a row; next attempt in {wait:.0f} s")
+        deadline = time.time() + wait
+        while time.time() < deadline and not self.stopped():
+            time.sleep(min(poll_s, max(0.0, deadline - time.time())))
+
     def run(self, attempts: int | None = None, poll_s: float = POLL_S) -> None:
         pid = self.dir / "loop.pid"
         if pid.exists() and _alive(int(pid.read_text() or 0)):
@@ -405,10 +438,11 @@ class Loop:
             def worker():
                 while not self.stopped() and take():
                     self.wait_while_paused(poll_s)
+                    self.wait_for_host(poll_s)
                     if self.stopped():
                         return
                     try:
-                        self.run_task(self.next_task())
+                        self.backoff(self.run_task(self.next_task()), poll_s)
                     except Exception:  # noqa: BLE001 - one broken attempt must not end a long run
                         self.log("loop error:\n" + traceback.format_exc())
 

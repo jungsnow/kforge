@@ -72,6 +72,9 @@ class Host:
     python: str = "python3"
     gpu: int = 0
     gate: bool = True           # refuse jobs unless the GPU is idle; false only for CPU-only hosts (the toy op)
+    max_busy: float = 0.05      # gate: GPU busy fraction at job start and end
+    max_vram: float = 0.02      # gate: VRAM fraction already allocated (raise it to share a GPU with an idle server)
+    cache: str = ""             # build cache on the host (local disk is faster than NFS); default <workdir>/cache
     ops: dict = field(default_factory=dict)   # per-op host settings (paths of harnesses on that host)
 
 

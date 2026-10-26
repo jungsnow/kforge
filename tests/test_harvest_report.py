@@ -78,7 +78,7 @@ def test_report_and_publish(kb):
         res.answer["expected_gain_pct"] = 8.0
         return res
 
-    loop = Loop(kb, run, submit=fake_submit, agent_fn=predicting)
+    loop = Loop(kb, run, submit=fake_submit, agent_fn=predicting, reachable=lambda: True)
     loop.calibrate()
     loop.run(2, poll_s=0.01)
     md = report.write(run).read_text()

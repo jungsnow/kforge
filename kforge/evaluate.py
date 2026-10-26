@@ -36,6 +36,13 @@ def files_sha(files: dict) -> str:
     return h.hexdigest()[:12]
 
 
+def reachable(host: Host, timeout: float = 60) -> bool:
+    try:
+        return make_transport(host).run("true", timeout=timeout)[0] == 0
+    except Exception:  # noqa: BLE001 - any failure means "not now"
+        return False
+
+
 def ensure_package(repo: Path, host: Host, t: Transport) -> str:
     """Push an immutable snapshot pkg-<sha>/ unless the host has it; jobs never see files change under them."""
     files = package_files(repo)
@@ -48,8 +55,9 @@ def ensure_package(repo: Path, host: Host, t: Transport) -> str:
 
 def job_spec(op: Op, host: Host, job_id: str, mode: str, cases: list, repeats: int, extra: dict | None = None) -> dict:
     spec = {"id": job_id, "mode": mode, "op": op.name, "arch": op.arch, "gpu": host.gpu, "cases": cases,
-            "repeats": repeats, "cfg": {**op.node, **host.ops.get(op.name, {})}, "cache": f"{host.workdir}/cache",
-            "gate": host.gate, "extra": extra or {}}
+            "repeats": repeats, "cfg": {**op.node, **host.ops.get(op.name, {})},
+            "cache": host.cache or f"{host.workdir}/cache", "gate": host.gate, "max_busy": host.max_busy,
+            "max_vram": host.max_vram, "extra": extra or {}}
     if mode in ("confirm", "noise"):
         spec["confirm"] = op.confirm
     return spec

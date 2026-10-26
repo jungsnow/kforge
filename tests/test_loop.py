@@ -50,7 +50,8 @@ def make(repo, agent, submit=fake_submit, tidy=False):
     run = repo / "runs" / "r1"
     init_run(repo, run, RunCfg(name="r1", op="demo", host="local", tidy=tidy,
                                beams=[Beam("exploit", "exploit", 2), Beam("nm", "near_miss", 1)]))
-    loop = Loop(repo, run, submit=submit, agent_fn=agent)
+    loop = Loop(repo, run, submit=submit, agent_fn=agent, reachable=lambda: True)
+    loop.busy_wait_s = 0
     loop.calibrate()
     return loop
 
@@ -183,3 +184,37 @@ def test_slug_cuts_at_a_word():
     from kforge.loop import slug
     assert slug("Compute exp once per element (list comprehension reused)") == "compute-exp-once-per-element"
     assert slug("") == "change"
+
+
+def test_busy_gpu_retries_the_same_candidate_and_failures_back_off(kb):
+    calls = []
+
+    def busy_then_ok(job_id, mode, cand, inc, out_dir, cases, repeats):
+        calls.append(mode)
+        if mode == "explore" and calls.count("explore") == 1:
+            return {"status": "gpu_busy", "reason": "someone's job"}
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    agent = FakeAgent("// cost: 90\n", None, None)
+    loop = make(kb, agent, submit=busy_then_ok)
+    loop.run(1, poll_s=0.001)
+    assert agent.calls == 1 and loop.ledger.rows()[0]["verdict"] == "win"
+    assert calls.count("explore") == 2
+    loop.run(2, poll_s=0.001)
+    assert loop.failures == 2 and [r["verdict"] for r in loop.ledger.rows()[1:]] == ["inconclusive"] * 2
+
+
+def test_unreachable_host_spends_no_agent_call(kb):
+    agent = FakeAgent("// cost: 90\n")
+    loop = make(kb, agent)
+    state = {"n": 0}
+
+    def flaky():
+        state["n"] += 1
+        if state["n"] >= 3:
+            (loop.dir / "STOP").touch()
+        return False
+
+    loop.reachable = flaky
+    loop.run(1, poll_s=0.001)
+    assert agent.calls == 0 and loop.ledger.rows() == []

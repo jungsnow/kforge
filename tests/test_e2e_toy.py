@@ -44,7 +44,7 @@ def test_toy_run_promotes_a_faster_kernel(tmp_path, monkeypatch, capsys):
         return AgentResult(True, answer={"idea": "one exp pass, max() not sorted()", "expected_gain_pct": 50,
                                          "arithmetic": "exp count halves"})
 
-    loop = Loop(repo, repo / "runs" / "t1", agent_fn=agent)
+    loop = Loop(repo, repo / "runs" / "t1", agent_fn=agent, reachable=lambda: True)
     loop.run(1, poll_s=0.01)
     row = loop.ledger.rows()[0]
     assert row["verdict"] in ("win", "near_miss"), row      # near_miss only if this machine's timing disagrees
