@@ -169,3 +169,11 @@ def test_structural_steps_are_not_buried_and_errors_are_logged(kb):
     loop.run(1, poll_s=0.01)
     row = loop.ledger.rows()[1]
     assert row["verdict"] == "inconclusive" and "disk full" in row["reasons"][0]
+
+
+def test_loc_counts_code_not_comments():
+    from kforge.loop import loc
+    cu = ("// header\n/* block\n   * still comment\n */\n#pragma unroll\n  *reinterpret_cast<int*>(p) = 1;\n"
+          "int x; // trailing\n/* one-line */ int y;\n\n")
+    assert loc(cu) == 4
+    assert loc("# c\nimport math\n\nx = 1  # t\n", python=True) == 2

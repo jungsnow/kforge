@@ -39,9 +39,26 @@ def now() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def loc(text: str) -> int:
-    """Lines of code: comments and blank lines are free, so the simplicity rule never punishes explanation."""
-    return sum(1 for ln in text.splitlines() if ln.strip() and not ln.strip().startswith(("//", "#", "*", "/*")))
+def loc(text: str, python: bool = False) -> int:
+    """Lines of code: comments and blank lines are free, so the simplicity rule never punishes explanation.
+    C-style comments for kernels (`#pragma` is code there), `#` comments for Python."""
+    n, in_block = 0, False
+    for ln in text.splitlines():
+        s = ln.strip()
+        if python:
+            n += bool(s) and not s.startswith("#")
+            continue
+        if in_block:
+            if "*/" not in s:
+                continue
+            in_block, s = False, s.split("*/", 1)[1].strip()
+        if s.startswith("/*"):
+            if "*/" not in s[2:]:
+                in_block = True
+                continue
+            s = s[2:].split("*/", 1)[1].strip()
+        n += bool(s) and not s.startswith("//")
+    return n
 
 
 def diff(old_dir: Path, new_dir: Path, files) -> tuple:
@@ -50,7 +67,7 @@ def diff(old_dir: Path, new_dir: Path, files) -> tuple:
     for f in files:
         a = (old_dir / f).read_text() if (old_dir / f).exists() else ""
         b = (new_dir / f).read_text() if (new_dir / f).exists() else ""
-        dlines += loc(b) - loc(a)
+        dlines += loc(b, f.endswith(".py")) - loc(a, f.endswith(".py"))
         patch += difflib.unified_diff(a.splitlines(True), b.splitlines(True), f"a/{f}", f"b/{f}")
     return dlines, "".join(patch)
 
