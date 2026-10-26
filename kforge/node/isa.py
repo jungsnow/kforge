@@ -70,6 +70,7 @@ def inst_counts(asm: str) -> dict:
     """kernel label -> Counter of OPCODES groups over its body."""
     out, cur = {}, None
     for ln in asm.splitlines():
+        ln = ln.split(";", 1)[0]                # LLVM follows labels with "; @name"
         s = ln.strip()
         if not s:
             continue

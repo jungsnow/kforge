@@ -42,7 +42,7 @@ META = textwrap.dedent("""\
 """)
 
 ASM = textwrap.dedent("""\
-    merge_kernel:
+    merge_kernel:                           ; @merge_kernel
     \ts_load_dwordx2 s[0:1], s[4:5], 0x0
     \tv_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3]
     \tv_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3]
