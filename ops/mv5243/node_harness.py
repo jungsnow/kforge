@@ -19,13 +19,29 @@ def load(name: str, so: str):
     return mod
 
 
+# One output buffer per case, shared by every kforge registration. At 100K the output buffer's physical placement
+# swung the same kernel's time by ~4 % (its 1 GB write stream competes with the KV working set in the Infinity
+# Cache), so separate buffers made A/B comparisons unfair (A/A experiment on mi300-9, 2026-10-27).
+_OUT: dict = {}
+
+
+def shared_out(torch, inp, T: int, H: int, D: int):
+    key = (id(inp), T)
+    if key not in _OUT:
+        _OUT.clear()
+        _OUT[key] = torch.empty(T, H, D, dtype=torch.bfloat16, device=inp.q.device)
+    out = _OUT[key]
+    out.fill_(float("nan"))      # outside timing: rows a candidate does not write cannot inherit another's output
+    return out
+
+
 def register(tsm, alias: str, mod, so: str) -> None:
     import torch
 
     @tsm.REG.candidate(alias, lib="kforge-hip", family=tsm.FAMILY, src=so)
     def prepare(inp, case):
         T, H, D = tsm._dims(inp)
-        out = torch.empty(T, H, D, dtype=torch.bfloat16, device=inp.q.device)   # allocated once, outside timing
+        out = shared_out(torch, inp, T, H, D)
 
         def fn(q, kv, idx, indptr, *, scale):
             mod.run(q, kv, idx, indptr, out, scale)
