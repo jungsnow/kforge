@@ -1,0 +1,75 @@
+import textwrap
+
+from kforge.node.isa import inst_counts, parse_metadata, waves_per_simd
+
+META = textwrap.dedent("""\
+    \t.amdgpu_metadata
+    ---
+    amdhsa.kernels:
+      - .agpr_count:     109
+        .args:
+          - .address_space:  global
+            .name:           q
+            .offset:         0
+            .size:           8
+            .value_kind:     global_buffer
+        .group_segment_fixed_size: 65536
+        .max_flat_workgroup_size: 256
+        .name:           _ZN12_GLOBAL__N_125sparse_mla_prefill_kernelILi2EEEvPKtS2_lPKiS4_Ptif
+        .private_segment_fixed_size: 0
+        .sgpr_count:     30
+        .sgpr_spill_count: 0
+        .vgpr_count:     256
+        .vgpr_spill_count: 0
+        .wavefront_size: 64
+      - .agpr_count:     0
+        .args:           []
+        .group_segment_fixed_size: 0
+        .max_flat_workgroup_size: 64
+        .name:           merge_kernel
+        .private_segment_fixed_size: 16
+        .sgpr_count:     12
+        .sgpr_spill_count: 0
+        .vgpr_count:     40
+        .vgpr_spill_count: 3
+        .wavefront_size: 64
+    amdhsa.target:   amdgcn-amd-amdhsa--gfx942
+    amdhsa.version:
+      - 1
+      - 2
+    ...
+    \t.end_amdgpu_metadata
+""")
+
+ASM = textwrap.dedent("""\
+    merge_kernel:
+    \ts_load_dwordx2 s[0:1], s[4:5], 0x0
+    \tv_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3]
+    \tv_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3]
+    \tds_read_b128 v[8:11], v1
+    \tscratch_store_dword off, v2, s0
+    \ts_waitcnt vmcnt(0)
+    \tv_accvgpr_read_b32 v3, a0
+    .Lfunc_end0:
+""")
+
+
+def test_parse_metadata_keeps_kernel_level_keys_only():
+    k = parse_metadata(META)
+    assert set(k) == {"_ZN12_GLOBAL__N_125sparse_mla_prefill_kernelILi2EEEvPKtS2_lPKiS4_Ptif", "merge_kernel"}
+    p = k["_ZN12_GLOBAL__N_125sparse_mla_prefill_kernelILi2EEEvPKtS2_lPKiS4_Ptif"]
+    assert p == {"vgpr": 256, "agpr": 109, "sgpr": 30, "vgpr_spill": 0, "sgpr_spill": 0, "lds": 65536,
+                 "scratch": 0, "threads": 256}
+    assert k["merge_kernel"]["vgpr_spill"] == 3 and k["merge_kernel"]["scratch"] == 16
+
+
+def test_waves_per_simd():
+    assert waves_per_simd("gfx942", vgpr=256, agpr=128, lds=65536, threads=256) == 1
+    assert waves_per_simd("gfx942", vgpr=128, agpr=0, lds=0, threads=256) == 4
+    assert waves_per_simd("gfx942", vgpr=64, agpr=0, lds=0, threads=256) == 8
+    assert waves_per_simd("gfx950", vgpr=128, agpr=0, lds=65536, threads=256) == 2
+
+
+def test_inst_counts():
+    c = inst_counts(ASM)["merge_kernel"]
+    assert (c["mfma"], c["lds_read"], c["scratch"], c["waitcnt"], c["agpr_copy"]) == (2, 1, 1, 1, 1)

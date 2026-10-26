@@ -1,0 +1,122 @@
+"""Register, LDS and occupancy facts of a build, read from the compiler's own output (no GPU needed).
+
+Sources: the `.amdgpu_metadata` block that ends every AMDGPU `.s` file (the same YAML `llvm-readelf --notes`
+prints) and the instruction stream between a kernel's label and its `.Lfunc_end` label.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+# Per CU: 4 SIMDs. Per SIMD: 512 VGPR+AGPR per lane (unified file, 8-register granule), at most 8 waves.
+ARCH = {
+    "gfx942": {"lds": 64 * 1024, "regs": 512, "granule": 8, "waves": 8},
+    "gfx950": {"lds": 160 * 1024, "regs": 512, "granule": 8, "waves": 8},
+}
+
+KEYS = {".vgpr_count": "vgpr", ".agpr_count": "agpr", ".sgpr_count": "sgpr", ".vgpr_spill_count": "vgpr_spill",
+        ".sgpr_spill_count": "sgpr_spill", ".group_segment_fixed_size": "lds",
+        ".private_segment_fixed_size": "scratch", ".max_flat_workgroup_size": "threads"}
+
+OPCODES = {           # counter -> opcode prefixes
+    "mfma": ("v_mfma",),
+    "lds_read": ("ds_read", "ds_load"),
+    "lds_write": ("ds_write", "ds_store"),
+    "global_load": ("global_load", "buffer_load"),
+    "global_store": ("global_store", "buffer_store"),
+    "scratch": ("scratch_", "buffer_load_dword off", "buffer_store_dword off"),
+    "waitcnt": ("s_waitcnt",),
+    "barrier": ("s_barrier",),
+    "agpr_copy": ("v_accvgpr_read", "v_accvgpr_write", "v_accvgpr_mov"),
+}
+
+def parse_metadata(text: str) -> dict:
+    """kernel name -> {vgpr, agpr, sgpr, vgpr_spill, sgpr_spill, lds, scratch, threads}.
+
+    Kernel-level keys sit at one indentation column; the nested `.args` lists (which also have `.name`) sit deeper.
+    """
+    lines = text.splitlines()
+    if "amdhsa.kernels:" not in (ln.strip() for ln in lines):
+        return {}
+    start = [ln.strip() for ln in lines].index("amdhsa.kernels:")
+    kernels, cur, col = {}, None, None
+
+    def close():
+        if cur and "name" in cur:
+            kernels[cur.pop("name")] = {v: cur.get(v, 0) for v in KEYS.values()}
+
+    for ln in lines[start + 1:]:
+        body = ln.strip()
+        indent = len(ln) - len(ln.lstrip())
+        if not body:
+            continue
+        if col is not None and indent < col - 2:
+            break                                   # left the kernel list (amdhsa.target, ...)
+        if body.startswith("- ") and (col is None or indent == col - 2):
+            close()
+            cur, col, body = {}, indent + 2, body[2:]
+        elif indent != col:
+            continue                                # nested under .args
+        key, _, val = body.partition(":")
+        if key == ".name":
+            cur["name"] = val.strip().strip("'\"")
+        elif key in KEYS:
+            cur[KEYS[key]] = int(val)
+    close()
+    return kernels
+
+
+def inst_counts(asm: str) -> dict:
+    """kernel label -> Counter of OPCODES groups over its body."""
+    out, cur = {}, None
+    for ln in asm.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith(".Lfunc_end"):
+            cur = None
+        elif s.endswith(":") and not s.startswith((".", "s_", "v_")) and " " not in s:
+            cur = out.setdefault(s[:-1], Counter({k: 0 for k in OPCODES}))
+        elif cur is not None and ln.startswith(("\t", " ")):
+            for name, prefixes in OPCODES.items():
+                if s.startswith(prefixes):
+                    cur[name] += 1
+    return {k: dict(v) for k, v in out.items()}
+
+
+def waves_per_simd(arch: str, vgpr: int, agpr: int, lds: int, threads: int) -> int:
+    a = ARCH[arch]
+    g = a["granule"]
+    regs = (-(-vgpr // 4) * 4 + agpr) if agpr else vgpr     # AGPRs start at a 4-aligned offset
+    regs = max(g, -(-regs // g) * g)
+    by_regs = a["regs"] // regs
+    waves_per_wg = -(-threads // 64)
+    by_lds = (a["lds"] // lds) * waves_per_wg // 4 if lds else a["waves"]
+    return max(0, min(a["waves"], by_regs, by_lds))
+
+
+def resources(build_dir: Path, arch: str) -> dict:
+    """Per-kernel resources + waves/SIMD + instruction counts from the device `.s` files in a build directory."""
+    out = {}
+    for s in sorted(Path(build_dir).rglob(f"*amdgcn-amd-amdhsa*{arch}*.s")):
+        text = s.read_text(errors="replace")
+        counts = inst_counts(text)
+        for name, r in parse_metadata(text).items():
+            r["waves_per_simd"] = waves_per_simd(arch, r["vgpr"], r["agpr"], r["lds"], r["threads"] or 64)
+            r["insts"] = counts.get(name, {})
+            out[name] = r
+    return out
+
+
+def table(res: dict) -> str:
+    """One line per kernel, for the agent and the logs."""
+    if not res:
+        return "(no ISA resources found)"
+    rows = ["kernel | vgpr agpr sgpr | spills v/s | scratch | lds | waves/SIMD | mfma lds_r lds_w gload waitcnt agpr_copy"]
+    for name, r in res.items():
+        i = r.get("insts", {})
+        rows.append(f"{name[:60]} | {r['vgpr']} {r['agpr']} {r['sgpr']} | {r['vgpr_spill']}/{r['sgpr_spill']} | "
+                    f"{r['scratch']} | {r['lds']} | {r.get('waves_per_simd', '?')} | {i.get('mfma', 0)} "
+                    f"{i.get('lds_read', 0)} {i.get('lds_write', 0)} {i.get('global_load', 0)} {i.get('waitcnt', 0)} "
+                    f"{i.get('agpr_copy', 0)}")
+    return "\n".join(rows)

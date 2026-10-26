@@ -1,0 +1,98 @@
+"""Is the GPU free, and hold it while we time. GPUs are shared with other teams: the gate runs at job start, not
+minutes before, and a co-tenant that shows up during the job makes the result inconclusive."""
+from __future__ import annotations
+
+import fcntl
+import json
+import subprocess
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+KFD = Path("/sys/class/kfd/kfd/topology/nodes")
+DRM = Path("/sys/class/drm")
+MAX_VRAM = 0.02
+MAX_BUSY = 0.05
+
+
+def _props(path: Path) -> dict:
+    out = {}
+    for ln in path.read_text().splitlines():
+        k, _, v = ln.partition(" ")
+        out[k] = v.strip()
+    return out
+
+
+def _hip_order() -> list:
+    """sysfs device dirs in HIP order. HIP enumerates GPUs in KFD node order; rocm-smi / amd-smi use PCI order,
+    which differs on some nodes (mi355-b), so map through the KFD unique_id."""
+    drm = {}
+    for uid in DRM.glob("card*/device/unique_id"):
+        try:
+            drm[int(uid.read_text().strip(), 16)] = uid.parent
+        except ValueError:
+            continue
+    nodes = sorted((int(p.name), p) for p in KFD.iterdir() if p.name.isdigit())
+    out = []
+    for _, p in nodes:
+        pr = _props(p / "properties")
+        if int(pr.get("simd_count", "0")) > 0:
+            out.append(drm.get(int(pr.get("unique_id", "-1"))))
+    return out
+
+
+def _sysfs(index: int) -> dict:
+    dev = _hip_order()[index]
+    if dev is None:
+        raise LookupError(f"no DRM device for HIP GPU {index}")
+    samples = []                       # busy % is instantaneous: take the worst of three
+    for _ in range(3):
+        samples.append(int((dev / "gpu_busy_percent").read_text()))
+        time.sleep(0.2)
+    busy = max(samples)
+    used = int((dev / "mem_info_vram_used").read_text())
+    total = int((dev / "mem_info_vram_total").read_text())
+    return {"busy": busy / 100, "vram": used / total, "source": f"sysfs {dev}"}
+
+
+def _rocm_smi(index: int) -> dict:
+    out = subprocess.run(["rocm-smi", "--showuse", "--showmemuse", "--json"], capture_output=True, text=True,
+                         timeout=60).stdout
+    card = json.loads(out)[f"card{index}"]
+    busy = next(v for k, v in card.items() if "GPU use" in k)
+    vram = next(v for k, v in card.items() if "VRAM%" in k or "Memory Allocated" in k)
+    return {"busy": float(busy) / 100, "vram": float(vram) / 100,
+            "source": f"rocm-smi card{index} (PCI order, may differ from HIP order)"}
+
+
+def state(index: int) -> dict:
+    errors = []
+    for probe in (_sysfs, _rocm_smi):
+        try:
+            return probe(index)
+        except Exception as e:  # noqa: BLE001 - try the next probe, report all if none works
+            errors.append(f"{probe.__name__}: {type(e).__name__}: {e}")
+    return {"busy": None, "vram": None, "source": "unknown; " + "; ".join(errors)}
+
+
+def idle(st: dict, max_vram: float = MAX_VRAM, max_busy: float = MAX_BUSY) -> bool:
+    return st.get("busy") is not None and st["busy"] <= max_busy and st["vram"] <= max_vram
+
+
+@contextmanager
+def lock(index: int, wait_s: float = 1800, poll_s: float = 5.0):
+    """Exclusive use of one GPU among kforge jobs in this container."""
+    f = open(f"/tmp/kforge-gpu{index}.lock", "w")
+    deadline = time.time() + wait_s
+    try:
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > deadline:
+                    raise TimeoutError(f"GPU {index} lock held by another kforge job for {wait_s:.0f} s")
+                time.sleep(poll_s)
+        yield
+    finally:
+        f.close()
