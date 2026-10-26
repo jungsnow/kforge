@@ -81,7 +81,7 @@ def cmd_inbox(kind):
     def go(a):
         d = run_dir(a.run)
         p = inbox.add(d, kind, " ".join(a.text) if isinstance(a.text, list) else (a.text or ""),
-                      Path(a.file) if getattr(a, "file", None) else None)
+                      Path(a.file) if getattr(a, "file", None) else None, getattr(a, "waive", None))
         print(f"queued {kind}: {p.name}")
     return go
 
@@ -263,7 +263,9 @@ def parser() -> argparse.ArgumentParser:
         (("text",), {"nargs": "+"}))
     add("note", cmd_inbox("note"), "add a note every later prompt shows", "run", (("text",), {"nargs": "+"}))
     add("try", cmd_inbox("try"), "evaluate your own kernel file as an attempt", "run", "file",
-        (("--note",), {"dest": "text", "default": "hand-written kernel"}))
+        (("--note",), {"dest": "text", "default": "hand-written kernel"}),
+        (("--waive-complexity",), {"dest": "waive", "default": None, "metavar": "REASON",
+                                   "help": "judge without the per-line bar; the reason is kept in the ledger"}))
     add("pause", cmd_flag("PAUSE", True), "finish the attempt in flight, then wait", "run")
     add("resume", cmd_flag("PAUSE", False), "continue a paused run", "run")
     add("stop", cmd_flag("STOP", True), "end the loop after the attempts in flight", "run")

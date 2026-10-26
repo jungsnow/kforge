@@ -18,9 +18,10 @@ class Item:
     text: str
     file: str | None   # name of the copied kernel inside inbox/ (kind "try")
     ts: str
+    waive: str | None = None   # the operator's reason to judge a "try" without the per-line complexity bar
 
 
-def add(run_dir: Path, kind: str, text: str, file: Path | None = None) -> Path:
+def add(run_dir: Path, kind: str, text: str, file: Path | None = None, waive: str | None = None) -> Path:
     if kind not in KINDS:
         raise ValueError(f"inbox kind {kind!r} not in {KINDS}")
     box = Path(run_dir) / "inbox"
@@ -32,7 +33,7 @@ def add(run_dir: Path, kind: str, text: str, file: Path | None = None) -> Path:
         copied = f"{item_id}{Path(file).suffix}"
         shutil.copyfile(file, box / copied)
     path = box / f"{item_id}.json"
-    path.write_text(json.dumps({"kind": kind, "text": text, "file": copied, "ts": ts}))
+    path.write_text(json.dumps({"kind": kind, "text": text, "file": copied, "ts": ts, "waive": waive}))
     return path
 
 
@@ -41,5 +42,6 @@ def items(run_dir: Path) -> list[Item]:
     out = []
     for p in sorted(box.glob("*.json")) if box.exists() else []:
         d = json.loads(p.read_text())
-        out.append(Item(id=p.stem, kind=d["kind"], text=d["text"], file=d.get("file"), ts=d["ts"]))
+        out.append(Item(id=p.stem, kind=d["kind"], text=d["text"], file=d.get("file"), ts=d["ts"],
+                        waive=d.get("waive")))
     return out

@@ -323,3 +323,20 @@ def test_attempt_whose_incumbent_was_replaced_is_judged_against_its_own(kb):
     assert seen[-1] == ("explore", start_dir)             # timed against the incumbent it was built on
     assert row["explore"] == "win" and row["verdict"] == "near_miss" and "port" in row["reasons"][0]
     assert loop.ledger.state()["incumbent"]["id"] == "0999"
+
+
+def test_operator_waiver_drops_only_the_complexity_bar(kb):
+    """A hand-written kernel with many added lines and a modest gain is a near miss, unless the operator waives the
+    per-line bar for it; the waiver is recorded, and the gain must still be confirmed."""
+    body = "// cost: 97\n__global__ void k() {}\n" + "".join(f"int pad{i} = {i};\n" for i in range(60))
+    for waive, verdict in ((None, "near_miss"), ("sort pays at the ticket's 100K case", "win")):
+        loop = make(kb, FakeAgent())
+        f = kb / "mine.cu"
+        f.write_text(body)
+        inbox.add(loop.dir, "try", "mine", f, waive)
+        loop.run(1, poll_s=0.01)
+        row = loop.ledger.rows()[-1]
+        assert row["verdict"] == verdict and row.get("waived") == waive
+        assert (verdict == "win") == (loop.ledger.state()["incumbent"]["id"] == row["id"])
+        import shutil
+        shutil.rmtree(loop.dir)

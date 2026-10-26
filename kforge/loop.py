@@ -37,6 +37,7 @@ class Task:
     file: Path | None = None        # a person's kernel to evaluate as is (kforge try)
     item: str | None = None         # inbox item id: requeued if the attempt dies of an infrastructure failure
     inc: dict | None = None         # the incumbent when the task was made: the attempt is judged against it
+    waive: str | None = None        # operator's reason to judge a hand-written kernel without the per-line bar
 
 
 def now() -> str:
@@ -292,7 +293,8 @@ class Loop:
                     continue
                 self.ledger.update_state(lambda s, i=item.id: s["inbox_done"].append(i))
                 file = self.dir / "inbox" / item.file if item.file else None
-                return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc))
+                return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc),
+                            waive=item.waive if file else None)
             rows = self.ledger.rows()
             avail = {b.name for b in cfg.beams
                      if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))}
@@ -418,6 +420,9 @@ class Loop:
         dlines, patch = diff(inc_dir, adir, op.editable)
         (adir / "diff.patch").write_text(patch)
         row.update(dlines=dlines, vs=inc["id"])
+        if task.waive:
+            row["waived"] = task.waive
+        bar_lines = 0 if task.waive else dlines            # an operator's waiver drops the complexity bar only
         if not patch:
             return self._finish(row, Verdict("neutral", reasons=["no change to the incumbent"]), bury=False)
 
@@ -429,7 +434,7 @@ class Loop:
 
         res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats, drift=not moved)
         row["infra"] = res.get("status") in ("error", "gpu_busy", "contaminated")
-        v = decide(res, op.gates, st["noise"], dlines)
+        v = decide(res, op.gates, st["noise"], bar_lines)
         row.update(score_us=score_us(res), explore=v.verdict)
         if moved:
             if v.promote:
@@ -440,7 +445,7 @@ class Loop:
         if keep(v):
             raw = self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats)
             row["infra"] = raw.get("status") in ("error", "gpu_busy", "contaminated")
-            v = decide(raw, op.gates, st["noise"], dlines)
+            v = decide(raw, op.gates, st["noise"], bar_lines)
             if keep(v):
                 with self.sched:
                     now_inc = self.ledger.state()["incumbent"]

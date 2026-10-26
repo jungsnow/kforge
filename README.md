@@ -74,6 +74,7 @@ kforge status RUN                      # scoreboard (incl. % of speed of light),
 kforge idea RUN "try 32x32x8 MFMA with 32 heads per wave"     # next attempt implements it
 kforge note RUN "100K matters more than 8K this week"         # every later prompt shows it
 kforge try RUN ~/my_kernel.cu --note "hand-tuned ring"       # measured like an attempt, no agent
+kforge try RUN k.cu --waive-complexity "why it is worth it"  # same, without the per-line bar (logged)
 kforge pause RUN | resume RUN | stop RUN
 kforge advise RUN                      # stalled? a max-effort agent proposes new beams (you paste them in)
 kforge report RUN                      # runs/RUN/report.md: promotions, predictions vs measurements
