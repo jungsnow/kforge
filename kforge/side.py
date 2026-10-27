@@ -7,7 +7,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import agent, report
+from . import agent, inbox, report
 from .config import load_op, load_run
 from .ledger import Ledger
 
@@ -20,7 +20,11 @@ def run_inputs(repo: Path, run_dir: Path) -> dict:
     cfg = load_run(run_dir)
     op = load_op(repo, cfg.op)
     report.write(run_dir)
-    files = {n: run_dir / n for n in ("report.md", "results.tsv", "attempts.jsonl", "graveyard.md", "run.toml")}
+    notes = [i.text for i in inbox.items(run_dir) if i.kind == "note"]
+    if notes:                       # the person's measurements and steering, which every attempt prompt also shows
+        (run_dir / "notes.md").write_text("# Notes from the person running this\n\n" + "\n\n".join(f"- {n}" for n in notes))
+    files = {n: run_dir / n for n in ("report.md", "results.tsv", "attempts.jsonl", "graveyard.md", "run.toml",
+                                      "notes.md")}
     files["CONTRACT.md"] = op.root / "CONTRACT.md"
     inc = Ledger(run_dir).state()["incumbent"]
     inc_dir = Path(inc["dir"]) if Path(inc["dir"]).is_absolute() else run_dir / inc["dir"]

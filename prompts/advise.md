@@ -6,6 +6,7 @@ Inputs:
   the agents' predictions against the measurements, and the latest attempts;
 - `inputs/results.tsv` and `inputs/attempts.jsonl`: every attempt, with idea, verdict, objective and reasons;
 - `inputs/graveyard.md`: ideas that failed, with the evidence;
+- `inputs/notes.md` (if present): the person's measurements and steering notes, which every attempt also saw;
 - `inputs/run.toml`: the beams so far; `inputs/CONTRACT.md`: what the kernel must do;
 - `inputs/kernel.cu` (or the op's other editable file): the incumbent.
 - The museum (optimized kernels from other teams, as techniques) and the knowledge base (CDNA facts, lessons, GEAK
