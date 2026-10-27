@@ -47,10 +47,11 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
 - **The cap is a property of the node, not of the kernel** (MV-5243, d7's same-.so kit, 2026-10-28). The same
   prefill `.so` ran 7.4 % faster at P8K_s20 and 4.3 % faster at P100k_s20 on mi300-7 GPU 2 than on mi300-9 GPU 5.
   On mi300-7 it drew only ~610 W at 1.25-1.38 GHz; on mi300-9 GPU 5 it drew 750 W at 1.49-1.61 GHz. Both nodes have a
-  750 W PPT0 limit and perf level auto. Faster at a lower core clock means memory or fabric bound there. Likely
-  cause (unverified): at the cap the SMU holds the fabric (DF 1300-1800 MHz) and HBM (900-1300 MHz) clocks low
-  while GFX takes the budget. Ratios between kernels moved too: checkpoint 08 / 04 was 1.076x (GPU 5) vs 1.09x
-  (mi300-7) at P8K. Before trusting "energy over stalls", measure W and MHz on the node that serves production.
+  750 W PPT0 limit (perf level auto on mi300-9; unchecked on mi300-7). Faster at a lower core clock means memory or
+  fabric bound there. Likely cause (unverified): at the cap the SMU holds the fabric (DF 1300-1800 MHz) and HBM
+  (900-1300 MHz) clocks low while GFX takes the budget. Ratios between kernels moved too: checkpoint 08 / 04 was
+  1.076x (GPU 5) vs 1.09x (mi300-7) at P8K. Before trusting "energy over stalls", measure W and MHz on the node that
+  serves production.
 - **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
   Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
   the measured share is an upper bound for that component.
