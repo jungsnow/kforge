@@ -50,6 +50,15 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
 - **Balance work across XCDs.** Idle XCDs do not hand their power to busy ones fast enough: giving rows to XCDs in
   round-robin blocks of 32 instead of contiguous ranges was +17.5 % at P8K (requests that start at position 0 have
   short first rows) and +2 % at P100k.
+- **Longest rows first.** Running each XCD's rows in reverse order (a chunk's short rows last, longest first) was
+  +2.1 % at P8K and 0 at P100k (MV-5243, 2026-10-27): in the forward order the long rows ran last, staggered, and
+  the kernel ended on a ragged row of idle CUs.
+- **At the cap, hiding latency pays a fraction and can lose** (MV-5243 dim-split kernel, 2026-10-27). Paid: running
+  the wave's own PV MFMAs around an LDS-exchange barrier (+2.2 %); trimming VALU on the exposed path between the
+  last S MFMA and the exchange write (+1.8 %, vs ~0.7 % for the same trim when it was not exposed). Lost: spreading
+  the refill loads over MFMAs (0.98-0.99x), reading the next tile's first K fragments before the refill burst
+  (0.99x), and software-pipelining PV under the softmax (0.99x, with 153 AGPR copies). Taking V^T out of LDS
+  (-45 % LDS bytes per tile) raised the clock 4.5 % (1498 -> 1570 MHz at P100k).
 
 ## Compiler flags and register allocation
 Tags: mfma-vgpr-form, register-pressure, gfx942, register-ring-prefetch
@@ -106,6 +115,14 @@ Tags: gather, memory, buffer-load, xcd-remap, kv-reuse-across-heads
   bucketed row-id order raised P100k_s20 L2 hits from 17 % to 50 % (+4 %): all its rows have 2048 keys, so the 38
   rows an XCD runs together sweep the pool in step. At P8K, short rows finish early and refill out of phase, so the
   same sort changed nothing (76 % hits either way). 32 buckets beat 64 (0.993x); 16 was +0.4 % on top.
+- **Check write coalescing whenever the output layout changes** (MV-5243, 2026-10-27). An epilogue whose store
+  instructions wrote 64 scattered 16-B pieces (the 4 lanes of a head 64 B apart) added 50 M L2 requests per call
+  (TCC_REQ 298 -> 348 M) and, at P100k, 41 M fabric reads for the partial lines: 0.93x. Permuting which 16-B chunk
+  each lane gathers, so that each store instruction writes 64 contiguous bytes per head, restored parity. Read
+  TCC_REQ with rocprofv3 before and after any layout change.
+- **Per-lane 64-bit gather addresses** (each dwordx4 covering 4 rows x 256 B) stall ~80-110 cycles per load at issue
+  when a CU's 16 loads arrive together (~10 with an SGPR base). Buffer loads with 32-bit offsets ran no faster, so
+  the stall is not where the time goes.
 - **Cache-policy bits on gathers lost** (MV-5243): buffer loads with sc0 / nt / sc1 gave 0.985 / 0.80 / 0.86x at
   100K against plain global loads; nt streams evict the reused working set.
 
@@ -163,7 +180,9 @@ Tags: sched-barrier, compute, register-pressure, gfx942
 - **Conditional refill loads break vmcnt accounting.** If an unrolled iteration's loads sit inside `if (tile < n)`,
   the waitcnt pass must assume they may not have been issued and waits for everything (`s_waitcnt vmcnt(0..3)`
   before the next store). Issue every load on every path (tiles past the end re-read a valid row) and leave the
-  loop by a `goto` past its end, so no merge point inside the loop sees two load histories.
+  loop by a `goto` past its end, so no merge point inside the loop sees two load histories. MV-5243 hit it again on
+  10-27: refill loads moved into compute_tile with an `else` branch issuing them past the row end produced
+  vmcnt(2/1/0) at every S-phase start; the goto exit removed them.
 - **Arch VGPRs cap at 256 per wave on gfx942**; past that the compiler parks values in AGPRs and pays
   `v_accvgpr` copies, which can also force early vmcnt waits on ring registers. With `.vgpr_count` already
   including the AGPRs, 290 total means 256 VGPR + 34 AGPR.
