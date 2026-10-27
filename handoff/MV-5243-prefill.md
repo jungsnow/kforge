@@ -291,4 +291,5 @@ its own.
   - Checkpoint 03 is published with its repro against 02 (GPU 5): all 28 cases 1.046-1.114x, 58 checks pass. The
     museum card `museum/moreh-sparse-mla-prefill` describes checkpoint 03.
 - 2026-10-28 02:04: two more loop-side changes. The runs must agree on direction: all of 3 or 4 runs, all but one
-  of 5 to 9 (52f47f8). The decode op now runs 5 explore and 7 confirm timings (486205f). This op keeps 3 / 5.
+  of 5 to 9 (52f47f8). The decode op now runs 5 explore and 7 confirm timings (486205f). This op keeps 3 / 5. No
+  case's regress tolerance goes below the target noise (087fe9c); at this op's noise `max_regress` still decides.
