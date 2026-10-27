@@ -269,7 +269,7 @@ its own.
     runs at a 16 % L2 hit rate against an estimated ~32 % ceiling; that is the open P100k gap.
   - The run worktree is still on kforge d64621c. Move it with `tools/restart-run.sh <wt> mv5243-a <commit>`, then run
     `uv run kforge noise mv5243-a` once (the evaluator hash changed).
-- 2026-10-28 02:05: review fixes and a new bar (kforge 7a5c1fd, 16837b0, a3e5518, f82f8d9). The run worktree is
+- 2026-10-28 01:59: review fixes and a new bar (kforge 7a5c1fd, 16837b0, a3e5518, f82f8d9). The run worktree is
   still on d64621c.
   - Moving to f82f8d9 needs one `uv run kforge noise mv5243-a`: 16837b0 changed the evaluator hash (mv5243 is now
     `c9e89075924d5caa`). The run's `run.toml` loads cleanly under the new config checks.
@@ -290,3 +290,5 @@ its own.
     - `kforge dev` output for kernels under `ops/` goes to `dev/<op>/eval`.
   - Checkpoint 03 is published with its repro against 02 (GPU 5): all 28 cases 1.046-1.114x, 58 checks pass. The
     museum card `museum/moreh-sparse-mla-prefill` describes checkpoint 03.
+- 2026-10-28 02:04: two more loop-side changes. The runs must agree on direction: all of 3 or 4 runs, all but one
+  of 5 to 9 (52f47f8). The decode op now runs 5 explore and 7 confirm timings (486205f). This op keeps 3 / 5.
