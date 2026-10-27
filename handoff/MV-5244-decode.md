@@ -203,3 +203,11 @@ museum card `museum/moreh-sparse-mla-decode`.
 - 2026-10-28 02:08: move target is now **087fe9c** (same evaluator hash). No case is held to a regress tolerance below
   the target noise, so a lucky low per-case calibration (`D100k_B1` 0.9 %) no longer turns a job offset into a false
   "regressed" on one hidden case.
+- 2026-10-28 03:25: **checkpoint 03 published** (`ops/mv5244/checkpoints/03-store-the-split-k-partials-each`,
+  d46dcfa) = your run's checkpoint 01: 0004's fp16 split partials (+7.48 % in confirm) plus tidy 0005 (-80 lines).
+  - Its repro against 02 waits for mi300-9 GPU 5: the co-tenant holds 89 % of its VRAM since ~03:00.
+  - Loop fix 528a923: a tidy promotion used to replace the checkpoint's `NOTES.md` and `result.json`, and it did so in
+    your checkpoint 01. Now the tidy's notes follow the win's and `result.raw.json` keeps the win's result. I rebuilt
+    0004's notes in your checkpoint 01 from the ledger. Same evaluator hash: move at your next convenient restart.
+  - `kforge publish` / `kforge repro` now handle decode ops (a2aff8e): `ops/mv5244/run_optest.py` reproduces a
+    checkpoint without kforge, and repro uses the op's 7 confirm runs.
