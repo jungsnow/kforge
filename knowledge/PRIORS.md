@@ -44,14 +44,13 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
   call. A hand software-pipelined loop cut cycles per tile 11 % in a thread trace yet ran 2.5 % faster; fewer CUs
   (288 / 256 / 240 of 304) gave 0.97 / 0.91 / 0.87x. Check with `amd-smi metric --power --clock` (average only the
   `CLK:` lines under `GFX_n:`) before optimizing for latency.
-- **The cap is a property of the node, not of the kernel** (MV-5243, d7's same-.so kit, 2026-10-28). The same
+- **Same kernel, same 750 W cap, two nodes 4-7 % apart** (MV-5243, d7's same-.so kit, 2026-10-28). The same
   prefill `.so` ran 7.4 % faster at P8K_s20 and 4.3 % faster at P100k_s20 on mi300-7 GPU 2 than on mi300-9 GPU 5.
-  On mi300-7 it drew only ~610 W at 1.25-1.38 GHz; on mi300-9 GPU 5 it drew 750 W at 1.49-1.61 GHz. Both nodes have a
-  750 W PPT0 limit (perf level auto on mi300-9; unchecked on mi300-7). Faster at a lower core clock means memory or
-  fabric bound there. Likely cause (unverified): at the cap the SMU holds the fabric (DF 1300-1800 MHz) and HBM
-  (900-1300 MHz) clocks low while GFX takes the budget. Ratios between kernels moved too: checkpoint 08 / 04 was
-  1.076x (GPU 5) vs 1.09x (mi300-7) at P8K. Before trusting "energy over stalls", measure W and MHz on the node that
-  serves production.
+  Both sat at 750 W, but mi300-7 ran a *lower* mean GFX clock: 1513 vs 1605 MHz at P8K, 1335 vs 1490 MHz at P100k.
+  That is 13-14 % fewer core cycles per call, so the memory side sets the time. On mi300-7 the SMU kept MEM / FCLK
+  at their lowest levels at P8K (900 / 1300 MHz, 87 % L2 hits) and at their top levels at P100k (1300 / 1800 MHz).
+  The checkpoint 08 / 04 ratio moved too: 1.076x on GPU 5 vs 1.09x on mi300-7 at P8K. Measure on the node that
+  serves production, and sample loaded seconds only: averages that include the process start-up read ~610 W.
 - **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
   Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
   the measured share is an upper bound for that component.
