@@ -51,6 +51,9 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
   at their lowest levels at P8K (900 / 1300 MHz, 87 % L2 hits) and at their top levels at P100k (1300 / 1800 MHz).
   The checkpoint 08 / 04 ratio moved too: 1.076x on GPU 5 vs 1.09x on mi300-7 at P8K. Measure on the node that
   serves production, and sample loaded seconds only: averages that include the process start-up read ~610 W.
+  GPU 5 at P8K also sat at MEM 900 / FCLK 1300 (`amd-smi metric --clock`, loaded seconds), so the fabric and HBM
+  clocks do not explain the gap. Untested suspects: the co-tenant's 59-90 % VRAM fragmenting our allocations (more
+  translation misses on random gathers), co-tenant SDMA / xGMI traffic that busy % does not show, firmware.
 - **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
   Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
   the measured share is an upper bound for that component.
