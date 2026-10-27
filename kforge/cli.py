@@ -324,7 +324,7 @@ def parser() -> argparse.ArgumentParser:
         "checkpoint")
     add("repro", cmd_repro, "re-measure a checkpoint (confirm stage) against its predecessor", "checkpoint",
         (("--host",), {"required": True}), (("--against",), {"default": None}),
-        (("--repeats",), {"type": int, "default": 5}))
+        (("--repeats",), {"type": int, "default": None, "help": "default: the op's confirm_repeats"}))
     add("harvest", cmd_harvest, "vendor bake-off from ops/<op>/vendors.toml; writes a leaderboard", "op",
         (("--host",), {"required": True}), (("--repeats",), {"type": int, "default": 3}),
         (("--window",), {"default": "both", "choices": ("trace", "sweep", "both")}))

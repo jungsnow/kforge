@@ -13,12 +13,24 @@ from .decide import median
 from .loop import diff, slug
 
 REPRO = """#!/bin/sh
-# Re-measure this checkpoint on a GPU host from hosts.toml: the confirm stage (target + hidden cases, checks, five
-# runs) against the previous checkpoint, with production alongside. Writes repro-<host>-<date>.md next to this file.
+# Re-measure this checkpoint on a GPU host from hosts.toml: the confirm stage (target + hidden cases, checks, the
+# op's confirm runs) against the previous checkpoint, with production alongside. Writes repro-<host>-<date>.md here.
 set -e
 cd "$(dirname "$0")/../../../.."
 exec uv run kforge repro "{ckpt}" --host "${{1:?usage: ./repro.sh <host>}}"{against}
 """
+
+
+def phase_of(tags) -> str:
+    return "decode" if "decode" in tags else "prefill"
+
+
+def standalone(op: Op, rel: Path) -> str:
+    """The README line that reproduces a checkpoint without kforge, or "" when the op has no standalone runner."""
+    if not (op.root / "run_optest.py").exists():
+        return ""
+    return (f"- Without kforge, in the pod: `python ops/{op.name}/run_optest.py --ckpt {rel} --optests <optests dir> "
+            f"-- --mode time --phase {phase_of(op.tags)} --window trace --candidates ckpt,vllm_ragged_kernel`.\n")
 
 
 def publish(repo: Path, run_dir: Path, ckpt: str) -> Path:
@@ -44,8 +56,7 @@ def publish(repo: Path, run_dir: Path, ckpt: str) -> Path:
     (dest / "README.md").write_text(
         f"# {name}\n\nPublished {datetime.now():%Y-%m-%d} from run `{cfg.name}` checkpoint `{ckpt}`; previous "
         f"checkpoint `{prev.name}` (`diff.patch`).\n\n{notes}\n## Reproduce\n\n- With kforge: `./repro.sh <host>`.\n"
-        f"- Without kforge, in the pod: `python ops/{op.name}/run_optest.py --ckpt {rel} --optests <optests dir> -- "
-        f"--mode time --phase prefill --window trace --candidates ckpt,vllm_ragged_kernel`.\n")
+        + standalone(op, rel))
     repro = dest / "repro.sh"
     repro.write_text(REPRO.format(ckpt=rel, against=f' --against "{prev.relative_to(repo)}"'))
     repro.chmod(0o755)
@@ -72,8 +83,9 @@ def repro_table(res: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def repro(repo: Path, op: Op, host: Host, ckpt: Path, against: Path | None = None, repeats: int = 5) -> Path:
+def repro(repo: Path, op: Op, host: Host, ckpt: Path, against: Path | None = None, repeats: int | None = None) -> Path:
     ckpt = Path(ckpt).resolve()
+    repeats = repeats or op.gates.confirm_repeats
     base = Path(against).resolve() if against else op.start
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     out = ckpt / f"repro-{host.name}-{stamp}"

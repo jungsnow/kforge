@@ -1,11 +1,12 @@
 import importlib.util
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from conftest import REPO
 from kforge import harvest, publish, report
-from kforge.config import Beam, RunCfg
+from kforge.config import Beam, RunCfg, load_op
 from kforge.loop import Loop, init_run
 from kforge.node.fetch import fetch
 from test_loop import FakeAgent, fake_submit
@@ -92,6 +93,17 @@ def test_report_and_publish(kb):
     readme = (dest / "README.md").read_text()
     assert "run `r1` checkpoint `01-idea-1`" in readme and "## 0001: idea 1" in readme
     assert 'kforge repro "ops/demo/checkpoints/01-idea-1"' in (dest / "repro.sh").read_text()
+    assert "run_optest.py" not in readme                  # the demo op has no standalone runner
+
+
+def test_standalone_line_follows_the_op():
+    assert publish.phase_of(["sparse-mla", "decode"]) == "decode"
+    assert publish.phase_of(["sparse-mla", "prefill"]) == "prefill"
+    for name, phase in (("mv5243", "prefill"), ("mv5244", "decode")):
+        op = load_op(REPO, name)
+        line = publish.standalone(op, Path(f"ops/{name}/checkpoints/02-x"))
+        assert f"python ops/{name}/run_optest.py --ckpt ops/{name}/checkpoints/02-x" in line
+        assert f"--phase {phase} " in line
 
 
 def test_leaderboard_ignores_the_warm_up_slot():
