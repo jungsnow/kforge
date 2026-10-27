@@ -6,3 +6,4 @@ hosts.toml
 runs/
 third_party/
 dev/
+handoff/state/
