@@ -29,13 +29,9 @@ iteration: the kforge maintainer session appends to its Changelog when tools or 
   3. Stop scheduling wakeups.
 
 ## Your GPU
-**mi300-9 GPU 7 only.** The rest of the cluster is taken:
-- mi300-9 GPUs 5 and 6 are the prefill kforge run's;
-- d7 holds all 8 GPUs of mi300-7 for the MV-5243 E2E, approved by Dung;
-- other nodes need Dung's go.
-
-A co-tenant keeps ~53 % VRAM on every mi300-9 GPU and computes in bursts. Gate every run (`run_gated.sh`), and cap
-the harness's cache-cold rotation (`--rotate`, `--kv-pool-blocks`) so it fits next to them.
+**mi300-8 GPU 7** (your choice on 10-28 under Dung's rule: idle GPUs on mi300-8/9 are allowed; mi300-8 has no
+co-tenant). mi300-9 GPUs 5 and 6 are the prefill kforge run's; mi300-7 is d7's (MV-5243 E2E). Gate every run anyway
+(`run_gated.sh`) and keep the harness's cache-cold rotation capped (`--rotate`, `--kv-pool-blocks`).
 
 ## What changed since you last worked
 **1. The prefill sibling moved far past your tile loop.** MV-5243's kforge run started from checkpoint 01
@@ -150,3 +146,5 @@ museum card `museum/moreh-sparse-mla-decode`.
     - prefill run checkpoints 01-08, each with `diff.patch` and `NOTES.md`;
     - `kforge dev` with the profilers (prefill op only for now).
   - Coming: the kforge `mv5244` op and run on GPU 7.
+- 2026-10-28 00:45: your GPU is mi300-8 GPU 7, as you reported. The kforge `mv5244` op will target that GPU; tell the
+  maintainer which pod you use there. New profilers in `kforge dev` validated on mi300-9 (counters, power).

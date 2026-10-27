@@ -204,7 +204,11 @@ on GPU 5. Published so far: 00, 01, 02. Run checkpoint 08 is not published yet.
    - A persistent workgroup that prefetches the next row's indptr, indices and Q (and its first gathers) during the
      current row's last tiles.
    - Keep the per-XCD row order and balance. Build it as a wrapper around the row loop.
-3. **P100k s21-s23** (78.5-79.6 % SOL; the gathers miss more as the pool grows).
+3. **P100k L2 and s21-s23** (78.5-79.6 % SOL; the gathers miss more as the pool grows).
+   - New counters (`kforge dev counters`, run checkpoint 08 vs 07, mi300-9 GPU 5): P100k_s20 misses +15 %, L2 hit
+     rate 48.3 % -> 40.4 %, most likely the 16-bucket change; P8K_s20 misses -48 % (hit 74.9 % -> 87.0 %) from the
+     reversed XCD order. **First test: 32 buckets for wide spans** (or a bucket count from the span), checked with
+     counters and timed at all five P100k steps.
    - A bucket count adaptive to the span is untested; 8 and 32 both lost to 16 at s20.
    - Look for any way to raise L2 reuse among the 38 rows an XCD runs together.
    - Verify with `ctr.sh` at s21-s23 (`att_run.py` takes the step).
@@ -250,3 +254,8 @@ its own.
   - automatic stacking of independent near misses;
   - tidy attempts with an identical ISA skip GPU timing;
   - planned structural lineages written by the advisor.
+- 2026-10-28 00:45: profilers in `kforge dev`: `counters` (L2), `power` (watts, clock, time per call), `trace`
+  (thread-trace summary per tile), candidate vs base, with `--cases P100k_s23,...` and `--seconds N`. The loop's
+  agents get the same as `./counters`, `./power`, `./trace` after the run moves to the new kforge commit (the
+  maintainer will tell you; it needs one `kforge noise` recalibration on GPU 6). d7 integrated run checkpoint 08 on
+  its branch and runs the MV-5243 E2E on mi300-7 with Dung's approval.
