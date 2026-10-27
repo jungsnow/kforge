@@ -2,6 +2,45 @@
 
 Published 2026-10-27 from run `mv5243-a` checkpoint `04-keep-0017-sorted-gathers-one-ds`; previous checkpoint `01-ff3aa1de` (`diff.patch`).
 
+## 0019: Keep 0017 (sorted gathers + one ds_read_b128 per V^T pair feeding two PV MFMAs) but delete the duplicate bf16x2 helper: the epilogue packs with pack_bf16x2(bf16_round(.), bf16_round(.)), same bits, -8 lines vs the parent, so the change is net shorter than the incumbent
+
+Beam `near-miss`, parent `0017`, replaces `0014`.
+
+Why: With one wave per SIMD the tile loop is bound by LDS reads and MFMA issue running together, at the 750 W cap. The b128 V^T reads halve the PV-phase read instructions per tile (32 -> 16 per wave); 0012/0013 measured +1.1-1.2 % for that and 0017 measured +1.3 % over the incumbent. This attempt adds no work: the ISA stats match the parent exactly (256+37 registers, 256 MFMA, 130 LDS reads, 165 waitcnt). It only removes the 6 lines that put 0017 below its +1.3 % bar; the change is now about 2 lines shorter than the incumbent, so the bar falls to about 1 %.
+
+Expected: 1.2 %.
+
+| case | before us | after us | speedup |
+|---|---|---|---|
+| P100k_s20 | 11758.6 | 11289.4 | 1.042x |
+| P100k_s21 | 11984.2 | 11844.0 | 1.012x |
+| P100k_s22 | 12091.1 | 11967.4 | 1.010x |
+| P100k_s23 | 12178.5 | 12054.7 | 1.010x |
+| P100k_s24 | 11132.0 | 11017.7 | 1.010x |
+| P8K_s20 | 9834.9 | 9725.5 | 1.011x |
+| P8K_s21 | 9854.4 | 9771.2 | 1.009x |
+| P8K_s22 | 10014.1 | 9934.3 | 1.008x |
+| P8K_s23 | 9897.4 | 9803.1 | 1.010x |
+| P8K_s24 | 9858.4 | 9750.8 | 1.011x |
+| P100k_s0 | 11004.8 | 10892.1 | 1.010x |
+| P100k_s1 | 11251.0 | 11124.6 | 1.011x |
+| P100k_s2 | 11901.6 | 11742.8 | 1.014x |
+| P100k_s3 | 12032.1 | 11896.7 | 1.011x |
+| P100k_s4 | 12145.4 | 12018.3 | 1.011x |
+| P100k_s5 | 12211.9 | 12092.4 | 1.010x |
+| P100k_s6 | 11025.0 | 10913.0 | 1.010x |
+| P10k_s0 | 9941.0 | 9844.8 | 1.010x |
+| P10k_s1 | 10065.5 | 10013.7 | 1.005x |
+| P10k_s443 | 9967.4 | 9849.6 | 1.012x |
+| P10k_s510 | 9948.2 | 9850.9 | 1.010x |
+| P32K_s0 | 10998.5 | 10885.5 | 1.010x |
+| P32K_s1 | 11263.7 | 11132.5 | 1.012x |
+| P32K_s2 | 10994.3 | 10877.5 | 1.011x |
+| P8K_s0 | 9943.9 | 9825.5 | 1.012x |
+| P8K_s1 | 10009.9 | 9893.7 | 1.012x |
+| P8K_s493 | 9967.7 | 9857.0 | 1.011x |
+| P8K_s82 | 10004.0 | 9889.4 | 1.012x |
+
 ## 0020: Tidy 0019 without changing what it computes or its schedule: rename softmax locals v/mx/pr/pb to logit/tile_max/prob/prob_bf16 and the bucket loop variable v to b, zero-initialize o[32], s0 and s1 with {} instead of loops and spelled-out literals, and give vt_read_base a const two-element initializer like k_read_base (-2 lines)
 
 Beam `tidy`, parent `0019`, replaces `0019` (readability pass).
