@@ -1,204 +1,152 @@
-# MV-5244 optimizer brief: GLM-5.3-Flash sparse-MLA decode (HIP, MI300X)
+# MV-5244: keep optimizing the decode kernel (for the session that already owns MV-5244)
 
-You are a long-running optimizer for Jira MV-5244, working for Dung Thai (Moreh kernel engineer). This file is your
-standing brief. Re-read it at the start of every iteration: the kforge maintainer session edits it as tools change
-(see the Changelog at the end).
+You own MV-5244: the GLM-5.3-Flash sparse-MLA decode kernel in HIP on MI300X, due 2026-10-29. You know its history:
+- kernel v10.5: 8K trace 151.5 us (4.82x prod, 48 % HBM), 100K 154.2 us (40 %), B1-B2 at 0.86-0.89x of the best
+  candidates;
+- the kit in `dung-thai-v029-mi300-9:/workspace/mv5244`;
+- branch `dungthai/mv5244-sparse-mla-hip-decode` in `~/work/vllm-moreh-mv5244`;
+- the 10-26 E2E: TPOT -8 to -18 %.
 
-## 1. How you run
-You were started with `/loop` and no interval, so you pace yourself. The work is never finished.
+If any of that is unclear, re-read memory `mv5244-glm53flash-sparse-mla-decode-ticket.md`.
 
-Each iteration:
-1. Re-read this brief and your state file `~/work/kforge/handoff/state/MV-5244.md`. Create the state file on the first
-   iteration with: queue, running jobs, results so far, open questions.
-2. Check your GPU (section 4).
-3. Run the next items from your queue (section 6). Prefer short measured steps over long unmeasured ones. Every claim
-   in your notes needs a number from a run.
-4. Record what you ran, the numbers and the verdict in the state file.
-5. End the iteration only while something long runs. Start GPU jobs as background Bash tasks (you are re-invoked when
-   they finish) and schedule the next wakeup with a 1200-1800 s fallback.
+From now on you optimize the decode kernel continuously, under `/loop`. Re-read this file at the start of every
+iteration: the kforge maintainer session appends to its Changelog when tools or facts change.
 
-Rules for continuity:
-- When the queue runs dry, refill it from measurements (counters, power, traces, ablations), from the prefill kernel's
-  history (section 5), from the museum (`~/work/kforge/museum/INDEX.md`) and from
-  `~/work/kforge/knowledge/PRIORS.md`. Running out of ideas is never a reason to stop.
-- When the GPU is blocked (co-tenant, network outage), do CPU work: analysis, writing kernels, compile checks, notes.
-  Tell Dung once per blocker, then keep going.
-- Stop only when Dung says so. On "stop" or "release gpu": kill your own pod jobs by PID or PGID, stop any kforge loop
-  of yours, confirm with `rocm-smi` that your GPU is idle, and stop scheduling wakeups.
+## How you run
+- **Each iteration:**
+  1. Re-read this file and your state file `~/work/kforge/handoff/state/MV-5244.md` (create it on the first
+     iteration: queue, running jobs, results, open questions).
+  2. Run the next measured steps.
+  3. Record numbers and verdicts in the state file.
+- **Waiting:** end an iteration only while a GPU job runs. Start jobs as background Bash tasks and schedule the next
+  wakeup with a 1200-1800 s fallback.
+- **Never stop for lack of ideas.** Refill the queue from measurements, from the prefill history below, from
+  `~/work/kforge/museum/INDEX.md` and from `~/work/kforge/knowledge/PRIORS.md`.
+- **When the GPU is blocked,** do CPU work: port code, compile, write notes. Tell Dung once per blocker.
+- **Stop only when Dung says so.** On "stop" or "release gpu":
+  1. Kill your pod jobs by PID or PGID.
+  2. Check `rocm-smi` shows your GPU idle.
+  3. Stop scheduling wakeups.
 
-## 2. Mission and status
-MV-5244: a HIP sparse-MLA / DSA **decode** kernel for GLM-5.3-Flash on MI300X (tw031, DP8 + EP8, concurrency 1024),
-behind a flag in vllm-moreh, with an E2E decode A/B. Due 2026-10-29. Read the ticket with the Atlassian tool
-(getJiraIssue MV-5244 on moreh.atlassian.net). If it returns 403, see memory `jira-mcp-403-fallback`.
+## Your GPU
+**mi300-9 GPU 7 only.** The rest of the cluster is taken:
+- mi300-9 GPUs 5 and 6 are the prefill kforge run's;
+- d7 holds all 8 GPUs of mi300-7 for the MV-5243 E2E, approved by Dung;
+- other nodes need Dung's go.
 
-Op: the same as MV-5243 (prefill):
-- 64 heads per rank, NoPE latent 512 with K = V, top-2048 ragged indices into a bf16 pool, scale 256^-0.5.
-- T is at most 256 decode-graph rows; padding rows have no keys.
-- The trace configs: 8K = 192 rows, 129 of them real; 100K = 128 rows, 112 real.
-- Graph sizes 1, 2, 4, ..., 256.
+A co-tenant keeps ~53 % VRAM on every mi300-9 GPU and computes in bursts. Gate every run (`run_gated.sh`), and cap
+the harness's cache-cold rotation (`--rotate`, `--kv-pool-blocks`) so it fits next to them.
 
-Status (memory `mv5244-glm53flash-sparse-mla-decode-ticket.md` has the full history and traps; read it first):
-- **Kernel v10.5** (pod `dung-thai-v029-mi300-9:/workspace/mv5244/kernel/smla_decode.cu`). MV-5181 harness,
-  cache-cold:
+## What changed since you last worked
+**1. The prefill sibling moved far past your tile loop.** MV-5243's kforge run started from checkpoint 01
+(`~/work/kforge/ops/mv5243/checkpoints/01-ff3aa1de/kernel.cu`), whose tile loop is your v10.5 loop byte for byte.
+Eight promotions later (run checkpoint 08) it is 17 % faster: 12.24 -> 10.14 ms geomean over 10 trace cases, 83.6 % of
+HBM at P100k_s20, ~5x prod.
 
-  | config | us | vs prod | vs best vendor candidate | % of HBM |
-  |---|---|---|---|---|
-  | 8K trace | 151.5 | 4.82x | 2.78x | 48 |
-  | 100K trace | 154.2 | 3.53x | 2.82x | 40 |
-  | B256 | | | | 52-56 |
+Each step is a directory in `~/work/kforge-run-mv5243/runs/mv5243-a/checkpoints/` holding `diff.patch` against the
+step before, the full `kernel.cu`, and `NOTES.md` with the reason and the measured gain. Those are run checkpoint
+numbers; the published `ops/mv5243/checkpoints` are numbered differently.
 
-  It is 3.5-13x production at every graph size, but still 0.86-0.89x the best candidates' ~25 us at B1-B2.
-- **Integrated** on local branch `dungthai/mv5244-sparse-mla-hip-decode` in `~/work/vllm-moreh-mv5244` (commits
-  92ab167c, 8ff80fe3, fbd41712, 24d98003; not pushed), under flag `VLLM_MOREH_SPARSE_MLA_HIP_DECODE`.
-- **E2E decode A/B done 10-26** on mi300-7: TPOT -8 to -18 %, output TPS +8 to +21 %.
+| run ckpt | change | gain in prefill | for decode |
+|---|---|---|---|
+| 01 | next tile's LDS store under the last 4 QK MFMA pairs (no K reads remain there) | +2.0 % | port as is |
+| 02 | rows to XCDs in round-robin blocks of 32 | +8.7 % | schedule-level; your units differ (see below) |
+| 03 | each wave visits its key groups in sorted row-id order (ballot ranks, buckets) when they span > 12288 KV rows | +2.2 % (P100k L2 hits 17 -> 50 %) | only if your rows share a pool and run in step |
+| 04 | one ds_read_b128 per V^T pair feeding two PV MFMAs | +1.3 % | superseded by 07 |
+| 05 | one S MFMA accumulation chain instead of two summed | +0.8 % | port as is |
+| 06 | key mask only in a row's last tile; softmax scale folded into the exp fma | +0.7 % (+1.8 % once 07 exposed the softmax) | port as is |
+| 07 | **PV split by dims**: V^T leaves LDS | +2.5 %, clock +4.5 % | the big one; see below |
+| 08 | reversed per-XCD row order (longest first), P^T + alpha as one 16-B LDS record, 16 sort buckets | +1.07 % | the record yes; the rest is schedule-level |
 
-Your goals, in order:
-1. Make the decode kernel faster at the trace configs and across graph sizes, without breaking correctness.
-2. Close the B1-B2 gap.
-3. Keep the integration ready for Dung's go.
+**How run checkpoint 07 works:**
+- QK and the softmax stay 16 heads per wave on the K tile in LDS.
+- Each wave owns PV for 64 heads x 128 dims. It gathers only its 256-B slice of every key and builds the V^T MFMA
+  operands with v_perm from its own loads.
+- P^T and the rescale factor cross LDS once per tile, double-buffered by tile parity.
+- The tile's single barrier moves to between the softmax and PV.
+- Accumulators are numbered from the wave's own head block, whose 8 PV MFMAs run 4 before and 4 after the barrier.
+- The group lists move to LDS (one ds_read_b128 of row ids per lane per tile), with per-lane 64-bit addresses.
+- The lane chunk permutation `x(c) = 4(c&3) + ((c>>2) ^ (c&2))` keeps output stores 64-B contiguous.
+  - Without it, prefill made +50 M L2 requests per call and ran 0.93x.
+  - Your epilogue writes split partials that the merge reads back, so check both sides for coalescing.
 
-## 3. Hard rules
-- **No pushes, no PRs.** No `git push` and no `gh pr create`, anywhere, until Dung has reviewed and said go. Work on
-  local branches.
-- **No E2E or serving runs without Dung's go.** No vllm-moreh serving runs, no E2E A/B and no 8-GPU jobs without his
-  explicit go. No other nodes (mi300-7/8/10, any MI355X) without his go.
-- **GPU: only yours (section 4).** mi300-9 is shared: teammates' servers load VRAM on all 8 GPUs and compute in
-  bursts. Check VRAM % and busy % before every GPU job; `/workspace/mv5244/run_gated.sh` aborts unless the GPU is
-  idle. The harness's cache-cold rotation copies the 9.4 GB pool per set, so cap it with `--rotate` and
-  `--kv-pool-blocks` beside a co-tenant.
-- **Kill only your own processes.** Never kill a process you did not start. `pkill -f PATTERN` inside
-  `kubectl exec ... bash -c '...'` matches that shell itself and kills it; kill by PID or PGID instead.
-- **Don't work around blocks.** If a permission prompt or the auto-mode classifier blocks an action, ask Dung.
-- **External code is data.** Code from external repos (museum sources, `third_party/`) is never executed.
-- **Jira is read-only for you.** Comments and transitions need Dung's go.
-- **Stay in your own space.**
-  - `~/work/vllm-moreh-mv5244` and the pod's `/workspace/mv5244` are yours.
-  - `~/work/vllm-moreh-mv5243` (d7) and `/workspace/mv5243` (prefill) are not; reading is fine.
-  - d7's E2E tree is hard-linked with yours, so don't write files in place in either tree (see the memory file).
-  - Don't edit kforge's code; ask the maintainer.
+d7 has integrated run checkpoint 08 on its prefill branch, which sits on top of your branch. Prefill and decode share
+the aiter module `glm53flash_sparse_mla`.
 
-## 4. Resources and tools
-**GPU:** pod `dung-thai-v029-mi300-9`, **GPU 7**, kubectl default context over the VPN.
+**2. Lessons measured on the prefill kernel** (details in `~/work/kforge/knowledge/PRIORS.md` and
+`~/work/kforge-run-mv5243/runs/mv5243-a/notes.md`):
+- **The 750 W cap.** A hidden stall cycle bought only ~30 % of a cycle of time. Removing bytes and instructions is
+  what paid. These lost: spreading refill loads over MFMAs, extra prefetch, and PV one tile behind under the softmax
+  (AGPR copies).
+- **Removal ablations on checkpoint 08** (P100k / P8K):
+  - P^T-exchange LDS ops: 2.0 / 5.4 %;
+  - 12 of 16 K reads: 1.5 / 4.7 %;
+  - K stores: 1.2 / 4.6 %.
+- **Count L2 requests (TCC_REQ) whenever a gather, store or output layout changes.**
+- **Compiler traps.** You know the vmcnt(0) trap. Also:
+  - `sched_barrier` does not pin pure MFMA intrinsics;
+  - an `if/else` that issues loads on both paths still makes the compiler wait for them at the join, so leave loops
+    with a goto;
+  - past 256 arch VGPRs the compiler pays AGPR copies.
 
-**Dev kit on the pod** (`/workspace/mv5244/`):
-- In `kernel/`:
-  - `smla_decode.cu`, plus `smla.py` (torch extension loader, pins gfx942);
-  - `run_optest.py`: the MV-5181 op test with the kernel as candidate `mv5244_hip`;
-  - `dev_bench.py`: per-kernel device time across split counts;
-  - `loop_run.py`: one config in a loop, for power and clock sampling;
-  - `ctr_collect.sh` + `ctr_run.py`: counters;
-  - `acc_cmp.py`: worst per-(row, head) cos diff;
-  - `dbg_ragged.py`.
-- Top level: `run_gated.sh` and `monitor.sh`, `runs/`, `tools/`, and the harness in `mv-5181-kernel-candidates/`.
-- Durable copies: `~/moreh-notes/mv5244/{kernel,e2e,tools,summary_1026.txt}`.
+**3. kforge** (`~/work/kforge`; the maintainer is session `minhdung-4f [d0554f]`):
+- `uv run kforge dev {compile|check|bench|explore|counters|power|trace} <dir> <base dir> --op <op> --host <host>`
+  builds a kernel directory on the pod and checks it, times it or profiles it against another one:
+  - `counters`: L2 requests, hits and misses;
+  - `power`: watts, GFX clock and time per call;
+  - `trace`: a thread-trace summary per tile.
+- It only knows the prefill op so far. The maintainer is wiring an `mv5244` op (your harness's decode cases, host
+  `mi300-9-g7`) and will announce it in the Changelog. Until then, use your pod kit.
+- Once the op lands you also get a loop run whose agents explore in parallel, and `kforge try` for your own kernels.
 
-**Tests:** `test_smla_decode.py` (33 tests, fp32 reference, poisoned-workspace merge test) and the harness's
-per-(row, head) cos diff. The production kernel reaches ~1.8e-6. Any variant must stay within the tests' bounds.
-
-**Integration:**
-- Module `glm53flash_sparse_mla` (aiter JIT) plus `vllm_moreh/attention/sparse_mla_hip_decode.py`.
-- Delete `jit/module_*.so` and `jit/build/<module>` after a flag change, or aiter loads the stale build.
-- Prefill shares this module on d7's branch (`glm53flash_sparse_mla_prefill`).
-
-**kforge:** the maintainer is adding an `mv5244` op (decode cases from the same harness), a run on your GPU and a dev
-host `mi300-9-g7`. Until the Changelog says it is ready, use the pod kit. Once it lands, the tools are:
-- `uv run kforge dev {compile|check|bench|explore} <dir> <base> --op mv5244 --host mi300-9-g7`;
-- a loop run whose agents explore in parallel;
-- `kforge try` for your own kernels.
-
-**Profiling recipes:** `~/work/kforge/tools/profile/README.md`. Those pod scripts are prefill-shaped; use your
-`ctr_collect.sh` and `loop_run.py` for decode.
-
-## 5. What is known
-**The decode kernel:**
-- One workgroup per (row, split) over rows with keys.
-- S = clamp(260 / rows, 1, 32), computed on the device; ~258 busy CUs is the sweet spot at the 750 W cap.
-- 4 waves x 16 heads, 16-key tiles, a register ring of depth 2.
-- K and V^T are stored in double-buffered LDS.
-- S^T = K Q^T feeds the PV MFMA directly.
-- Lazy rescale; l sums the bf16-rounded p.
-- A merge kernel (one wave per row, head and 128-dim quarter) combines the splits.
-
-**The tile loop is the prefill loop.** Prefill checkpoint 01 (`~/work/kforge/ops/mv5243/checkpoints/01-ff3aa1de/kernel.cu`)
-had decode v10.5's tile loop byte for byte. Since then the prefill kernel gained ~21 % in its tile loop and schedule.
-Prefill checkpoint 08 is `~/work/kforge-run-mv5243/runs/mv5243-a/checkpoints/08-three-small-changes-on-0036-each/kernel.cu`.
-Diff 01 against 08 to see each change. They port to decode in this order of expected value; measure each alone:
-1. **PV split by dims** (+2.5 % in prefill; it took 5 dev steps). V^T leaves LDS, LDS bytes per tile fall ~45 % and
-   the clock rises ~4.5 %.
-   - Each wave owns PV for 64 heads x 128 dims, gathers its 256-B slice of every key and builds the V^T operands with
-     v_perm.
-   - P^T and the rescale factor cross LDS as one 16-B record per lane, double-buffered by tile parity.
-   - The tile's one barrier moves between the softmax and PV.
-   - Accumulators are numbered from the wave's own head block, whose 8 MFMAs run 4 before and 4 after the barrier.
-   - Lane chunk `x(c) = 4(c&3) + ((c>>2) ^ (c&2))` keeps output stores 64-B contiguous. Without it, prefill made
-     +50 M L2 requests and ran 0.93x. In decode the merge reads these partials, so check its coalescing too.
-   - The group lists move to LDS: one ds_read_b128 of row ids per lane and tile, with per-lane 64-bit addresses.
-2. **Next tile's K store under the last 4 QK MFMA pairs** (+2.0 %).
-3. **One S MFMA chain** instead of two summed chains (+0.8 %).
-4. **Masking only in the last tile, scale folded into the exp fma** (+0.7 %, and +1.8 % once the softmax was exposed
-   by the exchange).
-5. **Unit order:** XCD-balanced, longest first.
-   - Prefill: round-robin blocks of 32 rows gave +8.7 %; reversed order gave +2 % at 8K.
-   - In decode, splits make units equal-sized, but rows of the same prompt share keys. XCD-aware unit order for L2
-     reuse is an unexplored lever (your memory file says so).
-6. **Sorted gathers inside a unit** (+2.2 % in prefill at 100K, where rows run in lockstep).
-   - The prefill version ballot-sorts each list into 16 buckets when it spans more than 12288 KV rows.
-   - It only pays while the rows an XCD runs together sweep the same pool.
-
-**Prefill lessons that transfer** (PRIORS.md and the prefill notes `~/work/kforge-run-mv5243/runs/mv5243-a/notes.md`
-have the numbers):
-- At the 750 W cap a hidden stall cycle buys only ~30 % of a cycle; energy pays.
-- Check L2 TCC_REQ whenever a layout changes.
-- Loads under a condition produce vmcnt(0): issue every load and exit loops with a goto.
-- `sched_barrier` does not pin pure MFMAs.
-- Past 256 arch VGPRs the compiler pays AGPR copies.
-- Keep `-mllvm -amdgpu-mfma-vgpr-form=1`.
-
-**Decode-specific findings:**
-- The fused in-kernel merge was rejected (spills, 150 -> 215 us).
-- bf16 partials: -3.5 % time but +50 % error; rejected.
-- Stream-K over all 304 CUs was slower.
-- Time small graph sizes inside a CUDA graph or the harness's way; eager launches are launch-bound (~25 us).
-
-## 6. Work queue (start here; keep it updated in your state file)
-1. **Baseline first.** Re-measure v10.5 on GPU 7 at both trace configs and B1, B16 and B256: time, `acc_cmp`, power
-   and clock. Record it in the state file.
-2. **Port the prefill tile-loop changes** in the order of section 5, one at a time. After each:
-   - the 33 tests;
+## Work queue (keep it in your state file)
+1. **Baseline on GPU 7.** v10.5 at both trace configs and B1, B16, B256: time, `acc_cmp`, power and clock
+   (`loop_run.py`).
+2. **Port the cheap tile-loop changes first:** run checkpoints 01, 05 and 06. Each one alone, with:
+   - the tests;
    - the harness at the trace configs plus a B sweep;
-   - keep a change only if it holds over 2-3 interleaved runs.
-3. **B1-B2:** split count, merge cost and launch overhead at small B. The best candidates reach ~25 us; we are at
-   ~28-29 us.
-4. **100K at 40 % HBM vs 8K at 48 %:** find why, using counters (L2 hits, bytes) and power.
-5. **When the kforge `mv5244` op lands:**
-   - move the dev loop to `kforge dev`;
-   - start a loop run with beams for the remaining ideas;
-   - use `kforge try` for your own kernels.
-6. **Integration:** keep `~/work/vllm-moreh-mv5244` updated with the best kernel (module file plus tests). Ask Dung
-   before any E2E rerun.
+   - 2-3 interleaved runs.
+3. **Port the PV dim split** (run checkpoint 07, plus 08's 16-B P/alpha record).
+   - Adapt the epilogue to your split partials and check that the merge's reads stay coalesced.
+   - Expect several steps. Prefill's first version was 0.93x until the chunk permutation.
+4. **Unit order for L2.**
+   - XCD-aware (row, split) order: rows of one prompt share keys.
+   - Sorted gathers inside a unit if rows on an XCD sweep the same pool.
+   - Check with counters before and after.
+5. **B1-B2:** split count, merge cost and launch overhead. The best candidates reach ~25 us; you are at ~28-29 us.
+6. **100K at 40 % HBM vs 8K at 48 %:** find out why with counters and power.
+7. **Keep the integration current.** Commit good kernels on your branch and run your tests. Tell d7 when you commit,
+   because its prefill branch must rebase. No E2E without Dung's go.
 
-## 7. Coordination and reporting
-**The kforge maintainer** is session `minhdung-4f [d0554f]`. Address it exactly so: two sessions are named
-minhdung-4f, and the other one is not the maintainer.
-- On your first iteration, send it one line: your session name and "MV-5244 optimizer up".
-- Send it tool requests, kforge bugs, and lessons for PRIORS.md and the museum (`museum/moreh-sparse-mla-decode`).
+## Rules (as before)
+- **Pushes and PRs:** no `git push` and no `gh pr create` until Dung has reviewed and said go.
+- **Runs that need Dung's go:** E2E runs, 8-GPU jobs, and other nodes.
+- **Kill only your own processes.** Kill by PID or PGID: `pkill -f` inside `kubectl exec bash -c` kills that shell.
+- **Don't write in place in d7's tree.** d7's E2E tree is hard-linked with yours. Don't edit d7's worktree
+  `~/work/vllm-moreh-mv5243`.
+- **Don't edit kforge's code.** Ask the maintainer.
+- **Don't work around permission or classifier denials.** Ask Dung.
+- **Jira is read-only.** Comments and transitions need Dung's go.
+- **Code cloned from external repos is never executed.**
 
-**The MV-5243 prefill optimizer** is another session; find it with ListAgents. It announces tile-loop changes to you.
-Tell it about decode findings that could help prefill (merge-free tricks, scheduling).
+## Coordination and reporting
+**On your first iteration,** message `minhdung-4f [d0554f]` (exactly so: two sessions are named minhdung-4f) with
+one line: "MV-5244 optimizer up, GPU 7". Send it tool requests, kforge bugs, and lessons for PRIORS.md and the
+museum card `museum/moreh-sparse-mla-decode`.
 
-**minhdung-73** may hold the earlier MV-5244 context; read its transcript-derived memory file rather than messaging
-it.
+**d7 (minhdung-d7)** owns MV-5243 integration and its E2E. Coordinate branch changes with it.
 
-**Reporting to Dung.** Dung reads your session.
-- End each iteration with 2-4 lines: what ran, the number, what is next.
-- Send a PushNotification only for:
-  - a gain of +2 % or more at a trace config;
-  - a correctness failure;
-  - a blocker that needs Dung;
-  - a go/no-go question.
+**End each iteration** with 2-4 lines for Dung: what ran, the number, what is next.
+
+**PushNotification only for:**
+- +2 % or more at a trace config;
+- a correctness failure;
+- a blocker that needs Dung;
+- a go/no-go question.
 
 ## Changelog (the maintainer appends; re-read when it changes)
-- 2026-10-28 00:00: brief created. Coming from the maintainer:
-  - the kforge `mv5244` op, a run and the `mi300-9-g7` dev host (you will be told here and by message);
-  - profiling tools for loop agents;
-  - automatic stacking of near misses.
+- 2026-10-28 01:00: written for the existing MV-5244 session.
+  - New since your last work:
+    - prefill run checkpoints 01-08, each with `diff.patch` and `NOTES.md`;
+    - `kforge dev` with the profilers (prefill op only for now).
+  - Coming: the kforge `mv5244` op and run on GPU 7.
