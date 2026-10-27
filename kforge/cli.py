@@ -162,6 +162,11 @@ def cmd_bench(a):
         print(f"{case}: yours {r['cand_us']:.1f} us, parent {r['inc_us']:.1f} us, speedup {r['inc_us'] / r['cand_us']:.3f}x")
 
 
+def cmd_dev(a):
+    from . import dev
+    dev.run(REPO, a.op, a.host, a.mode, Path(a.cand), Path(a.base), a.repeats, gate=not a.no_gate)
+
+
 # -- hosts and knowledge
 def cmd_sync(a):
     host = load_hosts(REPO)[a.host]
@@ -276,6 +281,11 @@ def parser() -> argparse.ArgumentParser:
     add("compile", cmd_compile, "(agent tool) build on the GPU host, print the ISA table", *tool)
     add("check", cmd_check, "(agent tool) correctness on small cases", *tool)
     add("bench", cmd_bench, "(agent tool) rough timing against the parent on two cases", *tool)
+    add("dev", cmd_dev, "fast dev loop outside any run: compile / check / bench / explore a kernel dir against another",
+        (("mode",), {"choices": ("compile", "check", "bench", "explore")}), "cand", "base",
+        (("--op",), {"required": True}), (("--host",), {"required": True}),
+        (("--repeats",), {"type": int, "default": 2}),
+        (("--no-gate",), {"action": "store_true", "help": "skip the GPU idle gate (shared GPU: a rough signal only)"}))
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))
     add("report", cmd_report, "write runs/RUN/report.md (scoreboard, promotions, predictions vs results)", "run")
