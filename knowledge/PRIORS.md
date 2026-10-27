@@ -40,6 +40,16 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
   more heads per wave, can buy clock.
 - **A/B on a power-capped GPU:** interleave the order, and compare in the same process. GEAK v4.2 learned card
   `a-b-protocol-and-oracle-confounds-on-a-power-capped-gpu`.
+- **MV-5243 (mi300-9, 2026-10-27): the kernel sits at the 750 W cap at ~1.41-1.55 GHz**, so time follows energy per
+  call. A hand software-pipelined loop cut cycles per tile 11 % in a thread trace yet ran 2.5 % faster; fewer CUs
+  (288 / 256 / 240 of 304) gave 0.97 / 0.91 / 0.87x. Check with `amd-smi metric --power --clock` (average only the
+  `CLK:` lines under `GFX_n:`) before optimizing for latency.
+- **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
+  Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
+  the measured share is an upper bound for that component.
+- **Balance work across XCDs.** Idle XCDs do not hand their power to busy ones fast enough: giving rows to XCDs in
+  round-robin blocks of 32 instead of contiguous ranges was +17.5 % at P8K (requests that start at position 0 have
+  short first rows) and +2 % at P100k.
 
 ## Compiler flags and register allocation
 Tags: mfma-vgpr-form, register-pressure, gfx942, register-ring-prefetch
@@ -92,6 +102,13 @@ Tags: gather, memory, buffer-load, xcd-remap, kv-reuse-across-heads
   most gathers can be served from it. The 1 GB output written per chunk competes with that set; keep it out of the
   caches if you can (non-temporal stores, untested).
 
+- **Sorted gathers buy L2 hits only while rows run in lockstep** (MV-5243). Visiting each wave's key groups in
+  bucketed row-id order raised P100k_s20 L2 hits from 17 % to 50 % (+4 %): all its rows have 2048 keys, so the 38
+  rows an XCD runs together sweep the pool in step. At P8K, short rows finish early and refill out of phase, so the
+  same sort changed nothing (76 % hits either way). 32 buckets beat 64 (0.993x); 16 was +0.4 % on top.
+- **Cache-policy bits on gathers lost** (MV-5243): buffer loads with sc0 / nt / sc1 gave 0.985 / 0.80 / 0.86x at
+  100K against plain global loads; nt streams evict the reused working set.
+
 ## Softmax numerics in bf16 attention
 Tags: lazy-rescale, bf16-exact-softmax, online-softmax, fp32-accum, split-k
 
@@ -134,6 +151,22 @@ Tags: launch, measurement, power
 - **Autotune.** Autotuned Triton kernels can pick a different config per run, depending on load: aiter
   `_sparse_attn_prefill_kernel` gave 387 vs 504 us. aiter turned that autotune off by default in #5590. Pin
   configs before comparing.
+
+## Compiler traps in hand-scheduled HIP loops
+Tags: sched-barrier, compute, register-pressure, gfx942
+
+- **sched_barrier does not pin pure MFMA intrinsics.** Instruction selection (and MachineSink) can move MFMAs and
+  their softmax inputs across `__builtin_amdgcn_sched_barrier` to the end of a large basic block; MV-5243's
+  pipelined loop came out with all 32 PV MFMAs after the reads. Phases stayed put only when separated by a real
+  uniform branch (a block fence), with `asm volatile("" :: "v"(x))` uses to stop sinking, and with
+  `__builtin_amdgcn_sched_group_barrier` patterns (whose arguments must be literal constants) inside each block.
+- **Conditional refill loads break vmcnt accounting.** If an unrolled iteration's loads sit inside `if (tile < n)`,
+  the waitcnt pass must assume they may not have been issued and waits for everything (`s_waitcnt vmcnt(0..3)`
+  before the next store). Issue every load on every path (tiles past the end re-read a valid row) and leave the
+  loop by a `goto` past its end, so no merge point inside the loop sees two load histories.
+- **Arch VGPRs cap at 256 per wave on gfx942**; past that the compiler parks values in AGPRs and pays
+  `v_accvgpr` copies, which can also force early vmcnt waits on ring registers. With `.vgpr_count` already
+  including the AGPRs, 290 total means 256 VGPR + 34 AGPR.
 
 ## Inspecting a build
 Tags: register-pressure, occupancy, measurement
