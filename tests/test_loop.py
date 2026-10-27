@@ -491,3 +491,65 @@ def test_tidy_with_a_different_isa_is_timed(kb):
     rows = loop.ledger.rows()
     tidy_modes = [m for m, name in calls if name == rows[1]["id"]]
     assert tidy_modes[0] == "compile" and "explore" in tidy_modes and not rows[1].get("same_isa")
+
+
+class RecordingAgent(FakeAgent):
+    """FakeAgent that also keeps each attempt's TASK.md, stack patches and agent budget."""
+
+    def __init__(self, *kernels):
+        super().__init__(*kernels)
+        self.seen = []
+
+    def __call__(self, adir, cfg, ro_dirs):
+        self.seen.append({"task": (adir / "TASK.md").read_text(), "budget": cfg.budget_usd,
+                          "timeout": cfg.agent_timeout_s,
+                          "patches": sorted(p.name for p in adir.glob("stack-*.diff.patch"))})
+        return super().__call__(adir, cfg, ro_dirs)
+
+
+def _loop_with(kb, beams, agent):
+    run = kb / "runs" / "r1"
+    init_run(kb, run, RunCfg(name="r1", op="demo", host="local", beams=beams))
+    loop = Loop(kb, run, submit=fake_submit, agent_fn=agent, reachable=lambda: True)
+    loop.busy_wait_s = 0
+    loop.calibrate()
+    return loop
+
+
+def test_stack_beam_hands_one_attempt_the_near_miss_diffs(kb):
+    from kforge.beams import MAX_EXPAND
+    agent = RecordingAgent("// cost: 96\n__global__ void k() {}\n")
+    loop = _loop_with(kb, [Beam("st", "stack", 1), Beam("ex", "exploit", 0)], agent)
+    inc = loop.ledger.state()["incumbent"]
+    ids = []
+    for obj in (0.015, 0.014):                       # each under the demo bar (2 %), together over 1.3 x of it
+        i = loop.ledger.next_id()
+        d = loop.dir / "attempts" / i
+        d.mkdir(parents=True)
+        (d / "diff.patch").write_text(f"--- a/kernel.cu\n+++ b/kernel.cu\n+// change {i}\n")
+        loop.ledger.append({"id": i, "beam": "ex", "kind": "exploit", "parent": inc["id"], "dir": f"attempts/{i}",
+                            "verdict": "near_miss", "objective": obj, "per_case": {"P8K_s20": 1 + obj},
+                            "idea": f"idea {i}"})
+        ids.append(i)
+    task = loop.next_task()
+    assert task.beam.kind == "stack" and set(task.stack) == set(ids)
+    row = loop.run_task(task)
+    seen = agent.seen[0]
+    assert seen["patches"] == [f"stack-{i}.diff.patch" for i in ids]
+    assert f"stack-{ids[0]}.diff.patch" in seen["task"] and "+1.50 % alone" in seen["task"]
+    st = loop.ledger.state()
+    assert set(st["stacked"]) == set(ids) and row["stack"] == ids
+    assert row["promoted"] and all(st["expanded"][i] == MAX_EXPAND for i in ids)
+
+
+def test_structural_plan_moves_on_after_a_correct_step_with_the_beam_budget(kb):
+    beam = Beam("redesign", "structural", 1, steps=("split PV by dims", "drop the V^T store"), budget_usd=12.0,
+                agent_timeout_s=7200)
+    agent = RecordingAgent("// cost: 105\nint a;\n", "// cost: 104\nint b;\n")
+    loop = _loop_with(kb, [beam], agent)
+    loop.run(2, poll_s=0.01)
+    first, second = agent.seen
+    assert "1. split PV by dims <- this attempt" in first["task"]
+    assert "1. split PV by dims (done)" in second["task"] and "2. drop the V^T store <- this attempt" in second["task"]
+    assert first["budget"] == 12.0 and first["timeout"] == 7200
+    assert loop.ledger.state()["plans"]["redesign"] == 2

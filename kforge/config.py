@@ -5,7 +5,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-BEAM_KINDS = ("exploit", "near_miss", "structural", "human", "tidy")
+BEAM_KINDS = ("exploit", "near_miss", "structural", "human", "tidy", "stack")
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,9 @@ class Beam:
     weight: int = 1
     brief: str = ""
     tags: tuple[str, ...] = ()
+    steps: tuple[str, ...] = ()            # structural: the plan, one attempt lineage step at a time
+    budget_usd: float = 0.0                # this beam's agent budget and timeout (0: the run's)
+    agent_timeout_s: int = 0
 
 
 @dataclass
@@ -113,7 +116,8 @@ def _beam(d: dict, where: Path) -> Beam:
     if d["kind"] not in BEAM_KINDS:
         raise ValueError(f"{where}: beam {d['name']!r} has kind {d['kind']!r}, expected one of {BEAM_KINDS}")
     return Beam(name=d["name"], kind=d["kind"], weight=int(d.get("weight", 1)), brief=d.get("brief", ""),
-                tags=tuple(d.get("tags", ())))
+                tags=tuple(d.get("tags", ())), steps=tuple(d.get("steps", ())),
+                budget_usd=float(d.get("budget_usd", 0.0)), agent_timeout_s=int(d.get("agent_timeout_s", 0)))
 
 
 def load_run(run_dir: Path) -> RunCfg:
@@ -143,7 +147,8 @@ def _toml_value(v) -> str:
 def write_run(run_dir: Path, cfg: RunCfg) -> Path:
     lines = [f"{f.name} = {_toml_value(getattr(cfg, f.name))}" for f in fields(RunCfg) if f.name != "beams"]
     for b in cfg.beams:
-        lines += ["", "[[beams]]"] + [f"{f.name} = {_toml_value(getattr(b, f.name))}" for f in fields(Beam)]
+        lines += ["", "[[beams]]"] + [f"{f.name} = {_toml_value(getattr(b, f.name))}" for f in fields(Beam)
+                                       if getattr(b, f.name) != f.default]   # defaults stay implicit
     path = Path(run_dir) / "run.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n")

@@ -1,6 +1,7 @@
 """The run loop: schedule, one agent attempt, evaluate, decide, promote, log. Code owns every step but the edit."""
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import json
 import os
@@ -16,7 +17,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from . import agent, evaluate, inbox, knowledge
-from .beams import MAX_EXPAND, near_misses, pick_beam, pick_parent
+from .beams import CORRECT, MAX_EXPAND, near_misses, pick_beam, pick_parent, stack_candidates
 from .config import Beam, RunCfg, load_hosts, load_op, load_run, write_run
 from .decide import Verdict, decide, equal_tol, geomean, median, speedups
 from .ledger import Ledger
@@ -39,6 +40,7 @@ class Task:
     item: str | None = None         # inbox item id: requeued if the attempt dies of an infrastructure failure
     inc: dict | None = None         # the incumbent when the task was made: the attempt is judged against it
     waive: str | None = None        # operator's reason to judge a hand-written kernel without the per-line bar
+    stack: tuple = ()               # stack beam: the near-miss attempt ids to combine
 
 
 def now() -> str:
@@ -305,19 +307,25 @@ class Loop:
                 return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc),
                             waive=item.waive if file else None)
             rows = self.ledger.rows()
+            stack = stack_candidates(rows, st["expanded"], set(st.get("stacked", [])), self._ancestry(inc["id"]),
+                                     self.op.gates.min_gain) if any(b.kind == "stack" for b in cfg.beams) else []
             avail = {b.name for b in cfg.beams
-                     if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))}
+                     if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))
+                     or (b.kind == "stack" and stack)}
             swrr = dict(st["swrr"])
             beam = pick_beam(cfg.beams, swrr, avail)
             parent = pick_parent(beam, rows, inc, st["expanded"])
+            ids = tuple(r["id"] for r in stack) if beam.kind == "stack" else ()
 
             def save(s):
                 s["swrr"] = swrr
                 if beam.kind == "near_miss":
                     s["expanded"][parent["id"]] = s["expanded"].get(parent["id"], 0) + 1
+                if ids:                                    # stacked once: a parallel attempt must not stack them too
+                    s.setdefault("stacked", []).extend(ids)
 
             self.ledger.update_state(save)
-            return Task(beam, parent, inc=dict(inc))
+            return Task(beam, parent, inc=dict(inc), stack=ids)
 
     # -- one attempt
     def wrappers(self) -> dict:
@@ -375,15 +383,25 @@ class Loop:
             graveyard=[ln for ln in grave.read_text().splitlines() if ln.startswith("- ")] if grave.exists() else [],
             notes=[i.text for i in inbox.items(self.dir) if i.kind == "note"],
             reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)), rebased_on=rebased_on,
-            parent_landed=landed)
+            parent_landed=landed, stack=[r for r in rows if r["id"] in task.stack],
+            plan=task.beam.steps, plan_step=st.get("plans", {}).get(task.beam.name, 0))
         return build_task(op, ctx, self.repo)
 
     def run_task(self, task: Task) -> dict:
         aid = self.ledger.next_id()
         row = {"id": aid, "beam": task.beam.name, "kind": task.beam.kind, "parent": task.parent["id"],
                "dir": f"attempts/{aid}", "started": now(), "idea": task.idea, "inbox_item": task.item}
+        if task.stack:
+            row["stack"] = list(task.stack)
+        if task.beam.steps:
+            row["plan_step"] = self.ledger.state().get("plans", {}).get(task.beam.name, 0)
         try:
-            return self._attempt(row, task)
+            row = self._attempt(row, task)
+            if task.beam.steps and row.get("verdict") in CORRECT:   # a correct step: the next attempt takes the next
+                step = row["plan_step"]
+                self.ledger.update_state(lambda s: s.setdefault("plans", {}).__setitem__(
+                    task.beam.name, max(s.get("plans", {}).get(task.beam.name, 0), step + 1)))
+            return row
         except Exception as e:  # noqa: BLE001 - logged as an inconclusive attempt; the run goes on
             self.log(f"{aid}: loop error\n{traceback.format_exc()}")
             row["infra"] = True
@@ -437,13 +455,20 @@ class Loop:
         if base is not None:
             shutil.copyfile(self.path(task.parent["dir"]) / "diff.patch", adir / "parent.diff.patch")
             row["rebased_on"] = base["id"]
+        for sid in task.stack:
+            patch = self.dir / "attempts" / sid / "diff.patch"
+            if patch.exists():
+                shutil.copyfile(patch, adir / f"stack-{sid}.diff.patch")
         if task.file is not None:
             shutil.copyfile(task.file, adir / self.op.editable[0])
             row["source"] = "human"
         else:
             (adir / "TASK.md").write_text(self._task_text(aid, task, base["id"] if base is not None else "", landed))
             self.log(f"{aid}: agent ({task.beam.name}, parent {task.parent['id']})")
-            res = self.agent_fn(adir, self.cfg, self.ro_dirs())
+            b = task.beam                               # a beam may run longer, costlier agents than the run's
+            cfg = dataclasses.replace(self.cfg, budget_usd=b.budget_usd or self.cfg.budget_usd,
+                                      agent_timeout_s=b.agent_timeout_s or self.cfg.agent_timeout_s)
+            res = self.agent_fn(adir, cfg, self.ro_dirs())
             row.update(cost_usd=round(res.cost_usd, 3), agent_s=round(res.seconds), turns=res.turns,
                        denials=res.denials)
             if res.answer:
@@ -578,6 +603,8 @@ class Loop:
                 s["pending_tidy"] = self.cfg.tidy
                 if prow.get("verdict") == "near_miss":     # its change has landed: no more expansions of it
                     s["expanded"][prow["id"]] = MAX_EXPAND
+                for sid in row.get("stack", []):         # so have the stacked near misses'
+                    s["expanded"][sid] = MAX_EXPAND
 
         self.ledger.update_state(save)
         self.log(f"{row['id']}: promoted to {cdir.name}")

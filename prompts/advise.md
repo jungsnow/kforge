@@ -22,5 +22,12 @@ How to think:
 4. Never propose what the graveyard already disproved, unless you can say why its evidence does not apply.
 
 `OUTPUT.md` format: for each direction, a `[[beams]]` TOML block the person can paste into run.toml
-(`name`, `kind = "structural"`, `weight = 1`, `tags`, `brief` with the arithmetic and the first step), followed by
-two or three sentences of reasoning. End with one line on what you would stop doing.
+(`name`, `kind = "structural"`, `weight = 1`, `tags`, `brief` with the arithmetic), followed by two or three
+sentences of reasoning. Give a structural direction a plan: `steps = ["...", "..."]`, two to five steps, each one
+attempt's work and each a correct, testable kernel (a step may be slower than the incumbent; the loop moves to the
+next step once an attempt at the current one is correct). Name what each step changes and how its correctness or
+progress shows (a counter, an ISA count, a timing). Add `budget_usd` and `agent_timeout_s` when a step needs more
+than an ordinary attempt (the run's defaults are in run.toml). End with one line on what you would stop doing.
+
+When near misses pile up below the bar (each correct and a little faster), say whether a `kind = "stack"` beam
+should combine them: it hands one attempt the best few near-miss diffs to re-apply together.

@@ -55,3 +55,24 @@ def test_inbox(tmp_path):
     assert (tmp_path / "inbox" / items[1].file).read_text() == "// mine\n"
     with pytest.raises(ValueError):
         inbox.add(tmp_path, "shout", "x")
+
+
+def _nm(i, obj, parent="0000", worst=1.0):
+    return {"id": i, "verdict": "near_miss", "objective": obj, "parent": parent, "per_case": {"a": worst, "b": 1.01}}
+
+
+def test_stack_candidates_combine_the_best_near_misses_up_to_the_bar():
+    from kforge.beams import stack_candidates
+    rows = [_nm("0001", 0.004), _nm("0002", 0.003), _nm("0003", 0.006), _nm("0004", -0.001)]
+    picked = [r["id"] for r in stack_candidates(rows, {}, set(), set(), 0.0075)]
+    assert picked == ["0003", "0001"]                     # best first, stop once 1.3 x the bar is reached
+
+
+def test_stack_candidates_skip_chains_regressions_and_used_ones():
+    from kforge.beams import MAX_EXPAND, stack_candidates
+    rows = [_nm("0001", 0.004), _nm("0002", 0.005, parent="0001"),       # a port of 0001: keep only the better
+            _nm("0003", 0.006, worst=0.98),                                 # a case below -1 %
+            _nm("0004", 0.006), _nm("0005", 0.006), _nm("0006", 0.006)]
+    picked = [r["id"] for r in stack_candidates(rows, {"0005": MAX_EXPAND}, {"0006"}, set(), 0.0075)]
+    assert picked == ["0004", "0002"]
+    assert stack_candidates(rows[:2], {}, set(), set(), 0.0075) == []      # one idea alone is no stack

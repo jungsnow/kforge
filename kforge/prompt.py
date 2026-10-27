@@ -20,6 +20,11 @@ JOBS = {
                   "the incumbent; it must be correct and a real step toward the design.",
     "human": "The person running this asked for: {idea}\nImplement it as faithfully as you can. If it cannot work, "
              "say why in your answer.",
+    "stack": "Combine the near misses below into the incumbent. Each was measured on its own: correct and faster, "
+             "but under the bar to keep. Together they should clear it. `stack-<id>.diff.patch` in this directory "
+             "holds each one's change against the incumbent of its day: re-apply each to `{main}` (by hand where the "
+             "code has moved), keep their comments, and make no other change. If two are variants of the same "
+             "change, keep the faster one and say so in your answer.\n\n{stack}",
     "tidy": "Rewrite the parent for readability without changing what it computes or how fast it runs: clear names, "
             "short comments that say why, no dead code, no unused parameters. Do not change the algorithm, tile "
             "sizes, instruction order or memory layout. The result must stay correct and within noise.",
@@ -46,6 +51,9 @@ class PromptCtx:
     tools: dict = field(default_factory=lambda: {n: f"./{n}" for n in TOOLS})
     rebased_on: str = ""                               # the parent predates this incumbent: its diff is to re-apply
     parent_landed: bool = False                        # the parent's change is already in the incumbent
+    stack: list = field(default_factory=list)          # stack beam: the near-miss rows to combine
+    plan: tuple = ()                                   # structural beam: the planned steps
+    plan_step: int = 0                                 # the step this attempt takes (steps before it are done)
 
 
 def render_board(board: list) -> str:
@@ -90,7 +98,10 @@ def rules_for(op: Op, rules: str, tools: dict | None = None) -> str:
 
 def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
     b = ctx.beam
-    job = JOBS[b.kind].format(why="; ".join(ctx.parent_reasons) or "see its row below", idea=ctx.idea)
+    stack = "\n".join(f"- `stack-{r['id']}.diff.patch` ({r['id']}, {(r.get('objective') or 0) * 100:+.2f} % alone): "
+                      f"{r.get('idea', '')}" for r in ctx.stack)
+    job = JOBS[b.kind].format(why="; ".join(ctx.parent_reasons) or "see its row below", idea=ctx.idea,
+                              main=Path(op.editable[0]).name, stack=stack)
     if ctx.rebased_on:
         main = Path(op.editable[0]).name
         job = (f"The parent was made against an older incumbent, and promotions have landed since. `{main}` here is "
@@ -103,6 +114,13 @@ def build_task(op: Op, ctx: PromptCtx, repo: Path) -> str:
                f"Continue from there:\n\n" + job)
     if b.brief:
         job += f"\n\nBeam direction: {b.brief}"
+    if ctx.plan:
+        steps = [f"{i + 1}. {s}" + (" (done)" if i < ctx.plan_step else " <- this attempt" if i == ctx.plan_step
+                                     else "") for i, s in enumerate(ctx.plan)]
+        job += ("\n\nThe plan for this beam, one step per attempt; a step counts as done once its attempt is "
+                "correct, even if slower:\n" + "\n".join(steps))
+        if ctx.plan_step >= len(ctx.plan):
+            job += "\n\nEvery step is done: make the design faster than the incumbent, or simpler at equal speed."
     beam_rows = [r for r in ctx.rows if r.get("beam") == b.name][-LIMITS["beam"]:]
     near = [r for r in ctx.rows if r.get("verdict") == "near_miss"][-LIMITS["near_misses"]:]
     wins = [r for r in ctx.rows if r.get("verdict") in ("win", "simpler") and r.get("promoted")][-LIMITS["wins"]:]
