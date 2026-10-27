@@ -144,7 +144,8 @@ Any of these makes kforge a failure, even if it runs:
 - **Timing.**
   - The clock is the harness's only. The candidate and the incumbent are timed in the same process in each run.
   - There are R runs with alternating order.
-  - The decision uses the per-case median, and every run must agree on the sign of the objective.
+  - The decision uses the per-case median. The runs must agree on the sign of the objective: all of 3 or 4 runs,
+    all but one of 5 to 9.
 - **Noise.** An A/A run (incumbent against itself) measures noise per case and per run (twice the median
   deviation). The win threshold is max(op `min_gain`, 2 × noise × s(R)). s(R) is the spread of a median of R runs
   relative to one run: 0.67 at R = 3, 0.54 at R = 5.
@@ -157,7 +158,7 @@ Any of these makes kforge a failure, even if it runs:
 - **Objective:** the geometric-mean speedup over the incumbent across the target cases.
 - **No regression:** no case, target or hidden, may slow down by more than max(`max_regress`, that case's noise).
 - **Numerics:** the candidate's worst head cos diff must stay within the op's bound.
-- **Win:** objective ≥ `min_gain`, every run agrees, no regression, and the numerics hold.
+- **Win:** objective ≥ the bar, the runs agree, no regression, and the numerics hold.
 - **Simplicity:**
   - The complexity bar is `min_gain + line_cost × Δlines` when the diff adds lines.
   - A win below that bar is a near-miss.

@@ -109,3 +109,14 @@ def test_the_bar_is_the_noise_of_the_median_of_the_runs():
     assert bar(G, 0.02, 3) == pytest.approx(2 * 0.02 * 0.669)
     assert bar(G, 0.001, 5) == G.min_gain
     assert median_spread(1) == 1.0 and median_spread(16) == pytest.approx(1.2533 / 4)
+
+
+def test_one_run_in_five_may_disagree():
+    # With 5+ runs, one run at or below the incumbent does not veto a median that clears the bar (the median is the
+    # guard); with 3 runs every run must still agree.
+    five = [(100 / 1.05, 100.0)] * 4 + [(100 / 0.995, 100.0)]
+    assert decide(res({"A": (True, five, 10.0)}), G).verdict == "win"
+    two_against = [(100 / 1.05, 100.0)] * 3 + [(100 / 0.995, 100.0)] * 2
+    assert decide(res({"A": (True, two_against, 10.0)}), G).verdict == "near_miss"
+    small = [(100 / 1.004, 100.0)] * 4 + [(100 / 0.999, 100.0)]
+    assert decide(res({"A": (True, small, 10.0)}), G).verdict == "near_miss"

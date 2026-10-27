@@ -119,6 +119,9 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
 
     target_noise = median([noise.get(c, 0.0) for c in targets])
     need = bar(gates, target_noise, n)
+    # Runs that saw no gain: all of 3 or 4 runs must gain, all but one of 5 to 9. The median already carries the bar;
+    # demanding every run would make more runs stricter on a real gain, not more certain.
+    agree = sum(r <= 1 for r in runs) <= n // 5
     regressed = [c for c, s in per_case.items() if s < 1 - max(gates.max_regress, noise.get(c, 0.0))]
     gained = [c for c in targets if per_case.get(c, 0) - 1 >= gates.min_gain]
     if regressed:
@@ -130,7 +133,7 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
 
     complexity = gates.line_cost * max(dlines, 0)
     if objective >= need:
-        if min(runs) <= 1:
+        if not agree:
             v.verdict, v.reasons = "near_miss", [f"runs disagree on direction: {[f'{x - 1:+.1%}' for x in runs]}"]
         elif objective < need + complexity:
             v.verdict, v.reasons = "near_miss", [f"too complex: +{dlines} lines need +{need + complexity:.1%}"]
@@ -141,7 +144,7 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
         v.verdict, v.reasons = "simpler", [f"{dlines} lines at {objective:+.2%}"]
         return v
     v.reasons = [f"{objective:+.2%} is below the bar {need:.1%}"]
-    if objective > 0 and min(runs) > 1:
+    if objective > 0 and agree:
         v.verdict = "near_miss"                 # a real but small gain: a parent to stack on, not a dead idea
     return v
 
