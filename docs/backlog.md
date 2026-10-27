@@ -15,6 +15,9 @@ it needs one `kforge noise`. Batch them.
 - **Calibration from one job is luck-prone** (mv5244-a, 2026-10-28). A/A offsets of 1-2 % last a whole job, and a case's
   noise estimate swung 0.9-4.4 % between two calibrations. Option: run the A/A as two jobs and keep the larger estimate
   per case. The regress tolerance already has a floor at the target noise (087fe9c).
+- **`power` should report MEM and FCLK next to GFX** (2026-10-28): the SMU runs MEM / FCLK at 900 / 1300 or
+  1300 / 1800 MHz per workload, and that state flipped a P100k A/B (PRIORS, "Two memory power states at the cap").
+  `_smi` already parses `amd-smi metric --clock`; add the `MEM_0` and `FCLK_0` lines and print them per kernel.
 - **Long lines in `ops/mv5244/node_eval.py`** (style only).
 - **An edge case with large |V|** for ops that store split partials in fp16 (`kv * 1e3`, a flat q): today's suite
   draws V from randn.
