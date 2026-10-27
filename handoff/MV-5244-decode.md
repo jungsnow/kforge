@@ -189,6 +189,8 @@ museum card `museum/moreh-sparse-mla-decode`.
     - A bad `run.toml` edit mid-run keeps the last good config, but a restart with an unknown beam key fails. Your
       `run.toml` loads cleanly (checked).
   - The attempt prompt names the op's own cases for the profilers (a3e5518).
+  - `trace` on mi300-8: the mi300-8 hosts now carry the decoder path (`att_decoder`, the same `/workspace/mv5076`
+    NFS path as on mi300-9), in both `hosts.toml` files. It is untested on the v0.30 image: report the first result.
   - Seen in your first A/A: all 5 `D100k_B1` ratios are below 1 (the candidate copy ~2 % slower). That points to a
     position or identity bias at B1, not random noise. Its regress tolerance is its noise (4.4 %), so it does not fire
     falsely. Suspect it first if confirm reports a ~2 % B1 regression.
