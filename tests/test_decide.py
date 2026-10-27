@@ -1,7 +1,7 @@
 import pytest
 
 from kforge.config import Gates
-from kforge.decide import decide, geomean, median
+from kforge.decide import bar, decide, geomean, median, median_spread
 
 G = Gates(max_head_cos_diff=1e-5)
 
@@ -98,5 +98,14 @@ def test_runs_must_agree_on_direction():
 
 def test_small_gains_are_near_misses_and_noise_raises_the_bar():
     assert decide(res({"A": (True, gain(0.004), 10.0)}), G).verdict == "near_miss"
-    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.02}).verdict == "near_miss"
+    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.03}).verdict == "near_miss"
     assert decide(res({"A": (True, gain(-0.004), 10.0)}), G).verdict == "neutral"
+
+
+def test_the_bar_is_the_noise_of_the_median_of_the_runs():
+    # Calibrated noise is per run. The median of 3 runs spreads 0.67x as much, so the bar is 2 * 2 % * 0.669 = 2.7 %.
+    assert decide(res({"A": (True, gain(0.03), 10.0)}), G, noise={"A": 0.02}).verdict == "win"
+    assert decide(res({"A": (True, gain(0.03, n=1), 10.0)}), G, noise={"A": 0.02}).verdict == "near_miss"
+    assert bar(G, 0.02, 3) == pytest.approx(2 * 0.02 * 0.669)
+    assert bar(G, 0.001, 5) == G.min_gain
+    assert median_spread(1) == 1.0 and median_spread(16) == pytest.approx(1.2533 / 4)

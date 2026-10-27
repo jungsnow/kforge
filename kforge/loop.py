@@ -19,7 +19,7 @@ from pathlib import Path
 from . import agent, evaluate, inbox, knowledge
 from .beams import CORRECT, MAX_EXPAND, near_misses, pick_beam, pick_parent, stack_candidates
 from .config import Beam, RunCfg, load_hosts, load_op, load_run, write_run
-from .decide import Verdict, decide, equal_tol, geomean, median, speedups
+from .decide import Verdict, bar as bar_of, decide, equal_tol, geomean, median, speedups
 from .ledger import Ledger
 from .node import isa
 from .prompt import PROFILE_TOOLS, TOOLS, PromptCtx, build_task
@@ -314,7 +314,7 @@ class Loop:
                 return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc),
                             waive=item.waive if file else None)
             rows = self.ledger.rows()
-            bar = max(self.op.gates.min_gain, 2 * self._target_noise())       # decide()'s bar
+            bar = bar_of(self.op.gates, self._target_noise(), self.op.gates.repeats)   # decide()'s explore bar
             stack = stack_candidates(rows, st["expanded"], set(st.get("stacked", [])), self._ancestry(inc["id"]),
                                      bar) if any(b.kind == "stack" for b in cfg.beams) else []
             avail = {b.name for b in cfg.beams

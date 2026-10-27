@@ -20,6 +20,8 @@ from .config import Gates
 
 HUGE_GAIN = 1.0       # a >2x jump over the incumbent in one attempt needs a person
 INCONCLUSIVE = ("gpu_busy", "contaminated", "error", "timeout")
+# Spread of the median of n runs over one run's, for normal noise (Monte Carlo); 1.2533 / sqrt(n) beyond 9.
+MEDIAN_SPREAD = {1: 1.0, 2: 0.709, 3: 0.669, 4: 0.546, 5: 0.536, 6: 0.464, 7: 0.459, 8: 0.410, 9: 0.408}
 
 
 @dataclass
@@ -42,6 +44,16 @@ def median(xs):
 
 def geomean(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))
+
+
+def median_spread(n: int) -> float:
+    return MEDIAN_SPREAD.get(n, 1.2533 / math.sqrt(n)) if n > 0 else 1.0
+
+
+def bar(gates: Gates, target_noise: float, n_runs: int) -> float:
+    """The smallest objective that promotes: min_gain, or twice the noise of the objective. Calibrated noise is per
+    run (twice the A/A median deviation) and the objective is a median of n runs, which spreads less."""
+    return max(gates.min_gain, 2 * target_noise * median_spread(n_runs))
 
 
 def speedups(timings: dict) -> dict:
@@ -97,7 +109,8 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
             return Verdict("suspicious", per_case=per_case,
                            reasons=[f"{c}: {cand:.1f} us is below the physical floor {floor:.1f} us"])
 
-    runs = [geomean([sp[c][r] for c in targets]) for r in range(n_runs.pop())]
+    n = n_runs.pop()
+    runs = [geomean([sp[c][r] for c in targets]) for r in range(n)]
     objective = median(runs) - 1
     v = Verdict("neutral", objective=objective, per_case=per_case)
     if objective > HUGE_GAIN:
@@ -105,7 +118,7 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
         return v
 
     target_noise = median([noise.get(c, 0.0) for c in targets])
-    bar = max(gates.min_gain, 2 * target_noise)
+    need = bar(gates, target_noise, n)
     regressed = [c for c, s in per_case.items() if s < 1 - max(gates.max_regress, noise.get(c, 0.0))]
     gained = [c for c in targets if per_case.get(c, 0) - 1 >= gates.min_gain]
     if regressed:
@@ -116,18 +129,18 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
         return v
 
     complexity = gates.line_cost * max(dlines, 0)
-    if objective >= bar:
+    if objective >= need:
         if min(runs) <= 1:
             v.verdict, v.reasons = "near_miss", [f"runs disagree on direction: {[f'{x - 1:+.1%}' for x in runs]}"]
-        elif objective < bar + complexity:
-            v.verdict, v.reasons = "near_miss", [f"too complex: +{dlines} lines need +{bar + complexity:.1%}"]
+        elif objective < need + complexity:
+            v.verdict, v.reasons = "near_miss", [f"too complex: +{dlines} lines need +{need + complexity:.1%}"]
         else:
             v.verdict = "win"
         return v
     if dlines < 0 and objective >= -equal_tol(gates, target_noise):
         v.verdict, v.reasons = "simpler", [f"{dlines} lines at {objective:+.2%}"]
         return v
-    v.reasons = [f"{objective:+.2%} is below the bar {bar:.1%}"]
+    v.reasons = [f"{objective:+.2%} is below the bar {need:.1%}"]
     if objective > 0 and min(runs) > 1:
         v.verdict = "near_miss"                 # a real but small gain: a parent to stack on, not a dead idea
     return v

@@ -145,8 +145,9 @@ Any of these makes kforge a failure, even if it runs:
   - The clock is the harness's only. The candidate and the incumbent are timed in the same process in each run.
   - There are R runs with alternating order.
   - The decision uses the per-case median, and every run must agree on the sign of the objective.
-- **Noise.** An A/A run (incumbent against itself) measures noise per case. The win threshold is
-  max(op `min_gain`, 2 × noise).
+- **Noise.** An A/A run (incumbent against itself) measures noise per case and per run (twice the median
+  deviation). The win threshold is max(op `min_gain`, 2 × noise × s(R)). s(R) is the spread of a median of R runs
+  relative to one run: 0.67 at R = 3, 0.54 at R = 5.
 - **Physics alarm.** A time below the spec-sheet floor (bytes at 5.3 TB/s, or FLOPs at 1307 TFLOPS on MI300X) is
   marked suspicious. A person must look at it before anything is promoted.
 - **GPU state** is read before and after each job. Signs of a co-tenant make the result inconclusive.
