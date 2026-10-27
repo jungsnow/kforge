@@ -1,16 +1,16 @@
 +++
-title = "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 00"
+title = "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 02"
 slug = "moreh-sparse-mla-prefill"
-repo = "moreh-dev/vllm-moreh (local branch dungthai/mv5243-sparse-mla-hip-prefill, not pushed)"
-commit = "e04f7d91"
-paths = ["src/aiter_moreh/csrc/glm53flash_sparse_mla/sparse_mla_prefill.cu"]
+repo = "kforge (local, not pushed); checkpoint 00 was moreh-dev/vllm-moreh branch dungthai/mv5243-sparse-mla-hip-prefill"
+commit = "c867bc7"
+paths = ["ops/mv5243/checkpoints/02-keep-0017-sorted-gathers-one-ds/kernel.cu", "ops/mv5243/checkpoints/00-e04f7d91/kernel.cu"]
 license = "MIT"
 arch = ["gfx942"]
 lang = "hip"
 ops = ["sparse-mla", "prefill", "attention"]
 bottleneck = ["memory", "power", "lds-bandwidth"]
-techniques = ["kv-reuse-across-heads", "head-packing", "xcd-remap", "register-ring-prefetch", "lds-double-buffer", "lds-swizzle", "transpose-in-lds", "sched-barrier", "lazy-rescale", "bf16-exact-softmax", "mfma-16x16x16", "mfma-vgpr-form", "gather", "k-equals-v"]
-numbers = "13.6 ms (8K) / 15.1 ms (100K) per 16384-token chunk vs production Triton 44.6 / 54.9-57.3 ms, ~59 % of measured HBM on useful bytes; MV-5181 trace steps, mi300-9 GPU 7, 2026-10-26 (d7 session)"
+techniques = ["kv-reuse-across-heads", "head-packing", "xcd-remap", "register-ring-prefetch", "lds-double-buffer", "lds-swizzle", "transpose-in-lds", "sched-barrier", "lazy-rescale", "bf16-exact-softmax", "mfma-16x16x16", "mfma-vgpr-form", "gather", "k-equals-v", "xcd-load-balance", "sorted-gather"]
+numbers = "checkpoint 02: 9.73 ms (P8K_s20) / 11.29 ms (P100k_s20) per 16384-token chunk on mi300-9 GPU 6 (11.62 ms at 100K on GPU 5), 4.4-4.9x production Triton, 79.9 % of measured HBM on useful bytes at P100k_s20; checkpoint 00 was 13.6 / 15.1 ms (2026-10-26)"
 curated = "2026-10-26, kforge (from the MV-5243 / MV-5244 sessions)"
 +++
 
@@ -56,6 +56,33 @@ kernel's tile loop with a prefill schedule: one workgroup per row, no split-K.
 - **Where:** `sparse_mla_prefill.cu:115-117`, `:119-120`, `:233`.
 - **Evidence:** MV-5244 hit the conditional-prefetch trap: vmcnt(0) killed the ring.
 - **Pitfalls:** The extra reads are L2 traffic. Count them when tiles are few.
+
+### Rows go to the 8 XCDs in round-robin blocks
+- **Situation:** A prefill chunk is causal and ragged: a request that starts at position 0 has 2048 rows with 1 to
+  2047 keys. Mapping contiguous row ranges to XCDs (workgroup b runs on XCD b % 8) gave two of eight XCDs only ~62 %
+  of the busiest XCD's key work at P8K, and idle XCDs do not hand their power budget to the busy ones fast enough.
+- **Action:** Deal rows to the XCDs in round-robin blocks of 32 consecutive rows (rows past the last full round keep
+  the contiguous layout), so every XCD gets its share of short rows while the rows an XCD runs together stay
+  neighbours.
+- **Where:** `ops/mv5243/checkpoints/02-keep-0017-sorted-gathers-one-ds/kernel.cu` (`kXcdBlock`, row mapping).
+- **Evidence:** kforge mv5243-a attempt 0007: +8.7 % geomean; P8K_s20 1.175x, P100k_s20 1.019x (dev bench); blocks
+  of 16 were equal, 64 gave 1.137x at 8K.
+- **Pitfalls:** The mapping must stay a bijection for every T (a dev script checked T = 1..16385 shapes); a
+  persistent schedule must keep the per-XCD balance.
+
+### Each wave visits its key groups in row-id order (sorted gathers)
+- **Situation:** Keys arrive in topk order, so the 38 rows an XCD runs together gather random rows of a pool much
+  larger than its 4 MB L2 (P100k_s20: 17 % L2 hits).
+- **Action:** When a wave's groups (the 4 key positions it gathers per tile) span more than 12288 KV rows, rank them
+  by first row id into 32 buckets of [lo, hi] with a ballot loop (no atomics, so the order and the fp32 sum order
+  are the same on every call) and exchange through a wave-private LDS region; tile i then holds every wave's i-th
+  quantile. A partial last group keeps its tile and groups past the row end stay last, so the position mask holds.
+- **Where:** checkpoint 02 `kernel.cu`, slot-table block (`kSortSpan`, the bucket loop).
+- **Evidence:** P100k_s20 L2 hits 17 % -> 50 % (rocprofv3 TCC counters), attempt 0014 +2.2 % geomean, and with the
+  b128 V^T reads (0019) P100k_s20 1.083x in dev; P8K unchanged (76 % hits either way). 64 buckets 0.993x, 16 +0.4 %.
+- **Pitfalls:** It only helps while an XCD's rows run in lockstep (every row has 2048 keys). Short rows finish
+  early, refill out of phase, and the shared window disappears; a cross-wave radix sort with barriers cost ~2 % at
+  8K, which the per-wave version avoids.
 
 ### Two LDS copies per tile: XOR-swizzled K and a v_perm-built V^T
 - **Situation:** K = V, but QK reads rows while PV reads columns.
@@ -125,6 +152,15 @@ Two changes, each measured alone on mi300-9, 2026-10-26, bit-identical output:
 
 Result: 11.76 / 13.06 ms (8K / 100K), 69.1 % of measured HBM at 100K. The ISA (one unrolled body of 4 tiles) has
 256 MFMA, 176 LDS reads, 229 waitcnt and 290 VGPR + 34 AGPR. d7's diagnosis: issue-bound with one wave per SIMD.
+
+## Since checkpoint 01 (kforge run mv5243-a, checkpoint 02, 2026-10-27)
+- The next tile's LDS store goes under the last 4 QK MFMA pairs, where no K reads remain (agent, +2.0 %).
+- Rows to XCDs in round-robin blocks of 32 (+8.7 %) and per-wave sorted gathers (+2.2 %), the two techniques above.
+- One `ds_read_b128` per stored V^T pair feeds two PV MFMAs (even and odd dims), and the output stores widen to
+  16 B; found by three agents independently (+1.3 % with the sort).
+- **The card's power context:** the GPU runs this kernel at its 750 W cap (GFX ~1.41-1.55 GHz), so time follows
+  energy per call. A software-pipelined loop that cut cycles per tile 11 % in a thread trace ran 2.5 % faster.
+  Marginal costs measured by doubling a piece: K-row stores ~3 %, V^T stores ~6 % at 100K.
 
 ## Transfer to CDNA3 / CDNA4
 - **gfx942:** This is the baseline. The limits are 64 KB of LDS (two copies × two buffers), one workgroup per CU,

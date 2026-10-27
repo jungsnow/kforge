@@ -367,7 +367,7 @@
  },
  {
   "slug": "moreh-sparse-mla-prefill",
-  "title": "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 00",
+  "title": "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 02",
   "arch": [
    "gfx942"
   ],
@@ -396,11 +396,13 @@
    "mfma-16x16x16",
    "mfma-vgpr-form",
    "gather",
-   "k-equals-v"
+   "k-equals-v",
+   "xcd-load-balance",
+   "sorted-gather"
   ],
-  "numbers": "13.6 ms (8K) / 15.1 ms (100K) per 16384-token chunk vs production Triton 44.6 / 54.9-57.3 ms, ~59 % of measured HBM on useful bytes; MV-5181 trace steps, mi300-9 GPU 7, 2026-10-26 (d7 session)",
-  "repo": "moreh-dev/vllm-moreh (local branch dungthai/mv5243-sparse-mla-hip-prefill, not pushed)",
-  "commit": "e04f7d91"
+  "numbers": "checkpoint 02: 9.73 ms (P8K_s20) / 11.29 ms (P100k_s20) per 16384-token chunk on mi300-9 GPU 6 (11.62 ms at 100K on GPU 5), 4.4-4.9x production Triton, 79.9 % of measured HBM on useful bytes at P100k_s20; checkpoint 00 was 13.6 / 15.1 ms (2026-10-26)",
+  "repo": "kforge (local, not pushed); checkpoint 00 was moreh-dev/vllm-moreh branch dungthai/mv5243-sparse-mla-hip-prefill",
+  "commit": "c867bc7"
  },
  {
   "slug": "sglang-tilelang-sparse-mla",
