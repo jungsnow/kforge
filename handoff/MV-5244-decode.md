@@ -200,3 +200,6 @@ museum card `museum/moreh-sparse-mla-decode`.
   - 486205f: `ops/mv5244` runs 5 explore and 7 confirm timings (~70 s more per attempt). Simulated on your first A/A
     noise, a real +2 % gain promotes 61 % of the time (27 % at f82f8d9's 3 / 5), +2.5 % 90 %, +1.5 % 21 %; a zero
     gain stays under 1e-5. Bars at 5 / 7 on that calibration: explore 1.65 %, confirm 1.41 %.
+- 2026-10-28 02:08: move target is now **087fe9c** (same evaluator hash). No case is held to a regress tolerance below
+  the target noise, so a lucky low per-case calibration (`D100k_B1` 0.9 %) no longer turns a job offset into a false
+  "regressed" on one hidden case.
