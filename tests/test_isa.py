@@ -106,3 +106,20 @@ def test_code_sha_needs_both_assembly_files(tmp_path):
     d.mkdir()
     (d / "kernel-hip-amdgcn-amd-amdhsa-gfx942.s").write_text("s_endpgm\n")
     assert code_sha(d, "gfx942") == ""
+
+
+def test_host_normalization_drops_build_specific_bits_but_keeps_real_code():
+    from kforge.node.isa import _normalized
+    def host(line_no, handle, path):
+        return (f'\tmovl\t${line_no}, %edx                      # imm = 0x15A\n'
+                '\tcallq\t_ZN3c106detail14torchCheckFailEPKcS2_jS2_@PLT\n'
+                f'\tmovq\t__hip_gpubin_handle_{handle}(%rip), %rdi\n'
+                '\tmovl\t$256, %edx\n\tcallq\t_ZN3c104someOtherFunction@PLT\n'
+                f'.L.str:\n\t.asciz\t"/root/kforge-cache/{path}/src/kernel.cu"\n'
+                '\t.section\t.hip_fatbin,"a",@progbits\n\t.asciz\t"__CLANG_OFFLOAD_BUNDLE__\\002blob"\n'
+                '\t.text\n\tret\n')
+    a = _normalized(host(346, "16b7d6c36a1b14c6", "a" * 24), "#", host=True)
+    b = _normalized(host(344, "42bf369619bf052", "b" * 24), "#", host=True)
+    assert a == b
+    assert "$256, %edx" in a                       # an immediate that is not a check's line stays
+    assert "ret" in a and "blob" not in a

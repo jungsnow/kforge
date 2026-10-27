@@ -41,6 +41,20 @@ def _hip_order() -> list:
     return out
 
 
+def smi_index(index: int) -> int:
+    """amd-smi's number for HIP GPU `index`: amd-smi counts in PCI order, HIP in KFD order (they differ on some
+    nodes). Matched through the PCI address of the device's sysfs directory."""
+    dev = _hip_order()[index]
+    if dev is None:
+        raise LookupError(f"no DRM device for HIP GPU {index}")
+    bdf = Path(dev).resolve().name
+    out = subprocess.run(["amd-smi", "list", "--json"], capture_output=True, text=True, timeout=60).stdout
+    for g in json.loads(out):
+        if g.get("bdf") == bdf:
+            return int(g["gpu"])
+    raise LookupError(f"amd-smi lists no GPU at {bdf}")
+
+
 def _sysfs(index: int) -> dict:
     dev = _hip_order()[index]
     if dev is None:

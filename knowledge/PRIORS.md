@@ -120,6 +120,12 @@ Tags: gather, memory, buffer-load, xcd-remap, kv-reuse-across-heads
   (TCC_REQ 298 -> 348 M) and, at P100k, 41 M fabric reads for the partial lines: 0.93x. Permuting which 16-B chunk
   each lane gathers, so that each store instruction writes 64 contiguous bytes per head, restored parity. Read
   TCC_REQ with rocprofv3 before and after any layout change.
+- **Cross-workgroup sync costs a whole XCD's L2 on gfx942** (MV-5244 session, 2026-10-28): merging 2-way split-K
+  partials inside the main kernel (a per-row counter, the second workgroup combines) lost 20-60 %. An agent-scope
+  acquire load in a spin invalidates the XCD's L2 on every iteration (8K trace 149.5 -> 237.5 us at ~600 W); even a
+  relaxed spin with one acquire and a release-only fence cost +30 us, because the release is a `buffer_wbl2` that
+  writes back the whole XCD L2 and the acquire a `buffer_inv`. Keep split-K merges in a separate kernel; only a
+  same-XCD pairing with L1-bypass loads and no fences might work (inline-asm cache bits).
 - **Partial-output stores count too** (MV-5244 session, 2026-10-28): the decode kernel's fp32 split partials stored as
   16 B per lane with 64 B per head per instruction made 7.4e5 DRAM write requests (64 B) at the 8K trace config,
   +40 % against the dim-split kernel's 32-B-per-lane pattern (5.3e5). Count write requests too, not only reads.

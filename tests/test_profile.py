@@ -75,3 +75,76 @@ def test_attempt_tools_include_the_profilers():
     text = (REPO / "prompts" / "attempt.md").read_text()
     for name in TOOLS:
         assert "{" + name + "}" in text
+
+
+def _node_eval():
+    spec = importlib.util.spec_from_file_location("ne_test", REPO / "ops" / "mv5243" / "node_eval.py")
+    ne = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ne)
+    return ne
+
+
+def test_code_sha_ignores_the_hip_cuid_and_survives_the_trim(tmp_path):
+    from kforge.node.isa import code_sha
+    def write(d, cuid):
+        d.mkdir()
+        (d / "kernel-hip-amdgcn-amd-amdhsa-gfx942.s").write_text(f"__hip_cuid_{cuid}:\n\ts_endpgm\n")
+        (d / "kernel-host-x86_64-unknown-linux-gnu.s").write_text(f"__hip_cuid_{cuid}:\n\tret\n")
+        return d
+    a, b = write(tmp_path / "a", "1f2e3d4c"), write(tmp_path / "b", "99aa88bb")
+    assert code_sha(a, "gfx942") == code_sha(b, "gfx942") != ""
+    first = code_sha(a, "gfx942")
+    (a / "kernel-host-x86_64-unknown-linux-gnu.s").unlink()          # what trim() does after the first build
+    assert code_sha(a, "gfx942") == first                           # read back from isa.sha
+
+
+def test_smi_index_matches_amd_smi_by_pci_address(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from kforge.node import gpu
+    dev = tmp_path / "0000:a5:00.0"
+    dev.mkdir()
+    monkeypatch.setattr(gpu, "_hip_order", lambda: [tmp_path / "x", dev])
+    listing = [{"gpu": 0, "bdf": "0000:05:00.0"}, {"gpu": 6, "bdf": "0000:a5:00.0"}]
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(listing), ""))
+    assert gpu.smi_index(1) == 6
+
+
+class _Job:
+    def __init__(self, tmp_path, extra):
+        self.cfg, self.work, self.gpu, self.extra = {"optests": str(tmp_path)}, tmp_path, 0, extra
+
+
+def test_power_kills_a_runner_that_hangs(tmp_path, monkeypatch):
+    import sys
+    ne = _node_eval()
+    hang = "import time; print('start', flush=True); time.sleep(600)"
+    monkeypatch.setattr(ne, "_runner", lambda b, case, how, amount: [sys.executable, "-c", hang])
+    monkeypatch.setattr(ne, "_smi", lambda g: (750.0, 1500.0))
+    monkeypatch.setattr(ne.gpu, "smi_index", lambda i: 0)
+    monkeypatch.setattr(ne, "FINISH_GRACE_S", 1)
+    real_sleep = ne.time.sleep                                     # the module is the global time module
+    monkeypatch.setattr(ne.time, "sleep", lambda s: None if s >= 3 else real_sleep(min(s, 0.05)))
+    out = ne.power(_Job(tmp_path, {"cases": ["P100k_s20"], "seconds": 1}), [("cand", object())])
+    assert "did not finish" in out["cand"]["error"]
+
+
+def test_run_group_kills_the_child_process_too(tmp_path):
+    import os
+    import sys
+    import time
+    ne = _node_eval()
+    pidfile = tmp_path / "child.pid"
+    script = ("import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']);"
+              f" open({str(pidfile)!r}, 'w').write(str(c.pid)); time.sleep(600)")
+    err = ne._run_group([sys.executable, "-c", script], _Job(tmp_path, {}), tmp_path / "run.log", 2)
+    assert err.startswith("timed out")
+    child = int(pidfile.read_text())
+    for _ in range(50):                                            # the orphan is reaped by init shortly after
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the profiler's child process outlived the timeout")

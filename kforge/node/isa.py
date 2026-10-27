@@ -113,33 +113,59 @@ def resources(build_dir: Path, arch: str) -> dict:
 
 
 _MODULE = re.compile(r"kf_[0-9a-f]{16}")
+_CUID = re.compile(r"__hip_cuid_[0-9a-f]+")        # clang's -fuse-cuid=hash: hashes the source path and the options
+_GPUBIN = re.compile(r"__hip_gpubin_handle_[0-9a-f]+")
+_CACHE_PATH = re.compile(r"[^\"\s]*kforge-cache[^/\"\s]*/[0-9a-f]{24}")     # __FILE__ strings name the build dir
+_LINE_ARG = re.compile(r"^(\s*movl\s+\$)\d+(,\s*%edx)$")
 _DROP = (".file", ".loc", ".ident")
+ISA_SHA_FILE = "isa-v2.sha"        # versioned: a hash saved under an older normalization is not reused
+_SECTIONS = (".section", ".text", ".data", ".bss")
 
 
-def _normalized(text: str, comment: str) -> str:
+def _normalized(text: str, comment: str, host: bool = False) -> str:
     """Assembly with what a rename, a comment or the build directory changes removed: comments, file/line/ident
-    directives, and the module name kforge derives from the source hash."""
-    out = []
+    directives, the source-hash module name, clang's per-build cuid and gpubin handle names, and kforge cache paths.
+    In host assembly also the embedded device binary (hashed through the device assembly) and TORCH_CHECK's
+    __LINE__ (the third argument of torchCheckFail), which moves whenever lines are added above a check."""
+    out, in_fatbin = [], False
     for line in text.splitlines():
         line = line.split(comment, 1)[0].rstrip()
-        if not line.strip() or line.lstrip().startswith(_DROP):
+        t = line.lstrip()
+        if not t or t.startswith(_DROP):
             continue
-        out.append(_MODULE.sub("kf_X", line))
+        if host and t.startswith(_SECTIONS):
+            in_fatbin = ".hip_fatbin" in t
+        if in_fatbin or (host and "__CLANG_OFFLOAD_BUNDLE__" in t):
+            continue
+        for rx, sub in ((_MODULE, "kf_X"), (_CUID, "__hip_cuid_X"), (_GPUBIN, "__hip_gpubin_handle_X"),
+                        (_CACHE_PATH, "BUILD")):
+            line = rx.sub(sub, line)
+        out.append(line)
+    if host:
+        for i in range(len(out) - 1):
+            if "torchCheckFail" in out[i + 1]:
+                out[i] = _LINE_ARG.sub(r"\1N\2", out[i])
     return "\n".join(out)
 
 
 def code_sha(build_dir: Path, arch: str) -> str:
     """Hash of the device and host assembly of a build (-save-temps), normalized: two sources with the same hash
-    compile to the same program, so a tidy-up that keeps it needs no GPU timing. Empty if the files are missing."""
+    compile to the same program, so a tidy-up that keeps it needs no GPU timing. A build directory keeps the hash in
+    ISA_SHA_FILE (the host assembly is trimmed after the first build, and a cache hit does not rebuild it). Empty if
+    neither is there."""
+    saved = Path(build_dir) / ISA_SHA_FILE
     h, n = hashlib.sha256(), 0
     for s in sorted(Path(build_dir).glob("*.s")):
         device = "amdgcn" in s.name
         if not device and "x86_64" not in s.name:
             continue
         h.update(b"device\0" if device else b"host\0")
-        h.update(_normalized(s.read_text(errors="replace"), ";" if device else "#").encode())
+        h.update(_normalized(s.read_text(errors="replace"), ";" if device else "#", host=not device).encode())
         n += 1
-    return h.hexdigest()[:16] if n == 2 else ""
+    if n == 2:
+        saved.write_text(h.hexdigest()[:16])
+        return h.hexdigest()[:16]
+    return saved.read_text().strip() if saved.exists() else ""
 
 
 def table(res: dict) -> str:

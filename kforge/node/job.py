@@ -122,13 +122,14 @@ def run(job_dir: Path, root: Path) -> dict:
               confirm=spec.get("confirm", {}), extra=spec.get("extra", {}))
     res = {"job": job.id, "mode": job.mode, "evaluator_sha": evaluator_sha(root, job.op),
            "harness_sha": harness_sha(job.cfg), "status": "error", "started": _now()}
-    gate = spec.get("gate", True) and job.mode in GPU_MODES
+    gpu_mode = job.mode in GPU_MODES
+    gate = spec.get("gate", True) and gpu_mode          # the idle checks; the lock is taken by every GPU mode
     try:
         mod = _load_node_eval(root, job.op)
         if hasattr(mod, "prebuild"):
             mod.prebuild(job)                    # CPU work: done before the GPU lock is taken
         # Lock first: our own jobs queue on the lock, so the idle check below only ever sees other tenants.
-        with gpu.lock(job.gpu, wait_s=LOCK_WAIT_S.get(job.mode, 1800)) if gate else nullcontext():
+        with gpu.lock(job.gpu, wait_s=LOCK_WAIT_S.get(job.mode, 1800)) if gpu_mode else nullcontext():
             limits = {"max_vram": float(spec.get("max_vram", gpu.MAX_VRAM)),
                       "max_busy": float(spec.get("max_busy", gpu.MAX_BUSY)),
                       "min_free_gb": float(spec.get("min_free_gb", 0))}

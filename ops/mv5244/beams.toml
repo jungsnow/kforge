@@ -40,4 +40,9 @@ brief = """The dim-split kernel has ~5.6e5 LDS bank conflicts per dispatch (abou
 name = "merge-and-small-T"
 kind = "exploit"
 weight = 1
-brief = """The merge kernel is ~10 % of the time at the trace configs and a 6-10 us no-op at S = 1 with the T x 32 grid; T = 1-16 is latency-bound (the best vendor candidates reach ~25 us at T = 1). Ideas: skip the merge launch or its work when no row was split, cap the merge grid by the rows that were split, merge 2-way splits in the main kernel (row_off has T spare int32 per call for counters; clear them with hipMemsetAsync), fewer splits at small T."""
+brief = """The merge kernel is ~10 % of the time at the trace configs and a 6-10 us no-op at S = 1 with the T x 32 \
+grid; T = 1-16 is latency-bound (the best vendor candidates reach ~25 us at T = 1). Ideas: skip the merge launch or \
+its work when no row was split (the S = 1 no-op is a dependent-load chain per workgroup), fewer splits at small T, \
+smaller partials (fp16 halves the bytes the main kernel writes and the merge reads). Measured losers (graveyard): \
+merging 2-way splits inside the main kernel with cross-workgroup sync (+40 us: the release fence writes back the \
+XCD L2, the acquire invalidates it), capping the merge grid (no gain)."""

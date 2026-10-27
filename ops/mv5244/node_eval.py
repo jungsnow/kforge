@@ -15,12 +15,13 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from kforge.node import att, hipext
+from kforge.node import att, gpu, hipext
 from kforge.node.fetch import fetch
 
 HERE = Path(__file__).resolve().parent
@@ -339,6 +340,7 @@ def prebuild(job) -> None:
 
 # -- profiling modes: L2 counters, power and clock, thread trace (agent tools and `kforge dev`) ------------------------
 TCC = ("TCC_HIT_sum", "TCC_MISS_sum", "TCC_REQ_sum", "TCC_EA0_RDREQ_sum")
+FINISH_GRACE_S = 120          # power: how long a runner may overrun its loop before it counts as hung
 
 
 def profile_case(name: str) -> tuple:
@@ -359,6 +361,41 @@ def _kernels(b) -> str:
     return "|".join(re.escape(g) for g in b.globals) or "."
 
 
+def _spawn(cmd: list, job, log: Path) -> subprocess.Popen:
+    """A GPU subprocess in its own process group (rocprofv3 starts the app as a child), output to `log`."""
+    with open(log, "w") as f:
+        return subprocess.Popen(cmd, cwd=job.cfg["optests"], env=_env(job), stdout=f, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+
+
+def _kill_group(p: subprocess.Popen) -> None:
+    if p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _text(log: Path) -> str:
+    return log.read_text(errors="replace") if log.exists() else ""
+
+
+def _run_group(cmd: list, job, log: Path, timeout: float) -> str:
+    """Run to completion or kill the whole group at `timeout`; returns the output's tail for error messages."""
+    p = _spawn(cmd, job, log)
+    try:
+        p.wait(timeout=timeout)
+        return _text(log)[-800:]
+    except subprocess.TimeoutExpired:
+        return f"timed out after {timeout:.0f} s: " + _text(log)[-600:]
+    finally:
+        _kill_group(p)
+
+
 def counters(job, mods: list) -> dict:
     """TCC (L2) request, hit, miss and memory-read counts of one call per case, candidate and base."""
     out = {}
@@ -368,12 +405,7 @@ def counters(job, mods: list) -> dict:
             d.mkdir(parents=True, exist_ok=True)
             cmd = ["rocprofv3", "--pmc", *TCC, "--kernel-include-regex", _kernels(b), "-d", str(d), "-o", "run",
                    "--output-format", "csv", "--", *_runner(b, case, "once", 1)]
-            try:
-                p = subprocess.run(cmd, cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
-                                   timeout=900)
-                err = (p.stderr or p.stdout)[-800:]
-            except subprocess.TimeoutExpired:
-                err = "rocprofv3 timed out"
+            err = _run_group(cmd, job, job.work / f"ctr_{alias}_{case}.log", 900)
             vals = collections.defaultdict(float)
             for f in d.rglob("*counter_collection.csv"):
                 with open(f) as fh:
@@ -392,16 +424,23 @@ def _smi(gpu: int) -> tuple:
     """(socket watts, mean GFX clock MHz over the XCDs) from one amd-smi sample."""
     p = subprocess.run(["amd-smi", "metric", "-g", str(gpu), "--power", "--clock"], capture_output=True, text=True,
                        timeout=30)
+    def num(t: str):
+        try:
+            return float(t.split(":", 1)[1].split()[0])
+        except (IndexError, ValueError):             # "N/A" or an empty field
+            return None
+
     watts, clocks, in_gfx = None, [], False
     for line in p.stdout.splitlines():
         t = line.strip()
         if t.startswith("SOCKET_POWER"):
-            watts = float(t.split(":", 1)[1].split()[0])
+            watts = num(t)
         if re.match(r"GFX_\d+:", t):
             in_gfx = True
             continue
         if in_gfx and t.startswith("CLK:"):
-            clocks.append(float(t.split(":", 1)[1].split()[0]))
+            if num(t) is not None:
+                clocks.append(num(t))
             in_gfx = False
     return watts, (sum(clocks) / len(clocks) if clocks else None)
 
@@ -411,32 +450,49 @@ def power(job, mods: list) -> dict:
     At the 750 W cap the time follows energy: a change that lowers the clock spends more energy per cycle."""
     case = (job.extra.get("cases") or ["D8K_B192r129_tr"])[0]
     secs = float(job.extra.get("seconds", 12))
+    try:
+        smi, note = gpu.smi_index(job.gpu), ""
+    except Exception as e:  # noqa: BLE001 - sample by the HIP number, and say so
+        smi, note = job.gpu, f"amd-smi number of HIP GPU {job.gpu} unknown ({e}); sampled amd-smi GPU {job.gpu}"
     out = {alias: {"case": case, "watts": [], "mhz": [], "us_per_call": []} for alias, _ in mods}
     for rnd in range(2):
         for alias, b in (mods if rnd == 0 else list(reversed(mods))):
-            p = subprocess.Popen(_runner(b, case, "loop", secs), cwd=job.cfg["optests"], env=_env(job),
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            line = ""
-            while line.strip() != "start" and p.poll() is None:
-                line = p.stdout.readline()
-            t0 = time.time()
-            time.sleep(3)                                   # let the clock settle at the cap
-            while p.poll() is None and time.time() - t0 < secs - 1:
-                w, mhz = _smi(job.gpu)
-                if w is not None:
-                    out[alias]["watts"].append(w)
-                if mhz is not None:
-                    out[alias]["mhz"].append(mhz)
-                time.sleep(1)
-            rest, err = p.communicate(timeout=secs + 120)
-            m = re.search(r"us_per_call ([\d.]+)", rest)
-            if m:
-                out[alias]["us_per_call"].append(float(m.group(1)))
-            elif p.returncode:
-                out[alias]["error"] = err[-800:]
+            log = job.work / f"power_{alias}_{rnd}.log"
+            p = _spawn(_runner(b, case, "loop", secs), job, log)
+            try:
+                deadline = time.time() + 900               # input building and warm-up
+                while p.poll() is None and "start" not in _text(log) and time.time() < deadline:
+                    time.sleep(0.5)
+                if "start" not in _text(log):
+                    out[alias]["error"] = "the runner never started its loop: " + _text(log)[-600:]
+                    continue
+                t0 = time.time()
+                time.sleep(3)                               # let the clock settle at the cap
+                while p.poll() is None and time.time() - t0 < secs - 1:
+                    try:
+                        w, mhz = _smi(smi)
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
+                        w = mhz = None
+                    if w is not None:
+                        out[alias]["watts"].append(w)
+                    if mhz is not None:
+                        out[alias]["mhz"].append(mhz)
+                    time.sleep(1)
+                p.wait(timeout=secs + FINISH_GRACE_S)
+                m = re.search(r"us_per_call ([\d.]+)", _text(log))
+                if m:
+                    out[alias]["us_per_call"].append(float(m.group(1)))
+                elif p.returncode:
+                    out[alias]["error"] = _text(log)[-800:]
+            except subprocess.TimeoutExpired:
+                out[alias]["error"] = "the runner did not finish its loop (hang?)"
+            finally:
+                _kill_group(p)                              # never leave a runner on the GPU
     for v in out.values():
         for k in ("watts", "mhz", "us_per_call"):
             v[k] = round(sum(v[k]) / len(v[k]), 1) if v[k] else None
+        if note:
+            v["note"] = note
     time.sleep(6)       # the GPU-busy reading lags: let our own load decay before the job's co-tenant check
     return out
 
@@ -453,12 +509,7 @@ def trace(job, mods: list) -> dict:
         d.mkdir(parents=True, exist_ok=True)
         cmd = ["rocprofv3", "--att", "--att-library-path", lib, "--att-activity", "10", "--kernel-include-regex",
                _kernels(b), "-d", str(d), "--", *_runner(b, case, "once", 1)]
-        try:
-            p = subprocess.run(cmd, cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
-                               timeout=1500)
-            err = (p.stderr or p.stdout)[-800:]
-        except subprocess.TimeoutExpired:
-            err = "rocprofv3 --att timed out"
+        err = _run_group(cmd, job, job.work / f"att_{alias}.log", 1500)
         stats = sorted(d.rglob("stats_*.csv"), key=lambda f: f.stat().st_size)
         if not stats:
             out[alias] = {"error": err}
