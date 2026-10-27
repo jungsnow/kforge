@@ -80,8 +80,11 @@ def cmd_status(a):
 def cmd_inbox(kind):
     def go(a):
         d = run_dir(a.run)
+        waive = getattr(a, "waive", None)
+        if waive is not None and not waive.strip():
+            sys.exit("--waive-complexity needs a reason")
         p = inbox.add(d, kind, " ".join(a.text) if isinstance(a.text, list) else (a.text or ""),
-                      Path(a.file) if getattr(a, "file", None) else None, getattr(a, "waive", None))
+                      Path(a.file) if getattr(a, "file", None) else None, waive)
         print(f"queued {kind}: {p.name}")
     return go
 

@@ -100,6 +100,7 @@ def test_failed_build_reports_the_compiler_error_again(tmp_path, monkeypatch):
             raise RuntimeError("Error building extension:\nkernel.cu:3:1: error: expected ';'")
         raise ImportError("kf_x.so: cannot open shared object file: No such file or directory")
 
+    monkeypatch.setattr(hipext, "_FAILED", {})
     torch = types.ModuleType("torch")
     torch.__version__, torch.version = "2.0", types.SimpleNamespace(hip="7.0")
     cpp = types.ModuleType("torch.utils.cpp_extension")

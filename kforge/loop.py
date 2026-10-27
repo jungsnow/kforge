@@ -12,10 +12,11 @@ import time
 import traceback
 from dataclasses import dataclass
 from datetime import datetime
+from fnmatch import fnmatch
 from pathlib import Path
 
 from . import agent, evaluate, inbox, knowledge
-from .beams import near_misses, pick_beam, pick_parent
+from .beams import MAX_EXPAND, near_misses, pick_beam, pick_parent
 from .config import Beam, RunCfg, load_hosts, load_op, load_run, write_run
 from .decide import Verdict, decide, equal_tol, geomean, median, speedups
 from .ledger import Ledger
@@ -216,42 +217,50 @@ class Loop:
         return [self.repo / d for d in ("museum", "knowledge", "third_party") if (self.repo / d).exists()]
 
     def evaluate(self, mode: str, cand: Path, inc: Path | None, tag: str, repeats: int, pinned: bool = True,
-                 drift: bool = True) -> dict:
+                 board: list | None = None) -> dict:
         """One node job; if the GPU is busy with someone else's work, the same candidate waits and tries again.
-        pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself; drift=False
-        when `inc` is not the incumbent the scoreboard was calibrated on."""
+        pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself. `board` is the
+        calibrated scoreboard of the incumbent `inc` holds (default: the run's current one)."""
         for attempt in range(1, self.busy_tries + 1):
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
             with self.gpu:
                 self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
                 res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
-            res = self.sanity(res, pinned, drift)
+            res = self.sanity(res, pinned, board)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
             time.sleep(self.busy_wait_s)
         return res
 
-    def sanity(self, res: dict, pinned: bool = True, drift: bool = True) -> dict:
-        """Results the run must not decide on: from another evaluator or harness than the run was calibrated with,
-        missing a target case, or with the incumbent drifting from its calibrated time (a co-tenant's burst inside
-        a job slows every kernel in it; the before/after checks cannot see it)."""
-        if res.get("status") != "ok" or not pinned:
+    def sanity(self, res: dict, pinned: bool = True, board: list | None = None) -> dict:
+        """Results the run must not decide on: from another evaluator or harness than the run was calibrated with
+        (unless calibrating), missing a target case, or with the incumbent drifting from its calibrated time (a
+        co-tenant's burst inside a job slows every kernel in it; the before/after checks cannot see it). `board` is
+        the scoreboard of the incumbent the job timed; calibration has none and is checked against the op's cases."""
+        if res.get("status") != "ok":
             return res
         st = self.ledger.state()
-        for key in ("evaluator_sha", "harness_sha"):
-            if st.get(key) and res.get(key) and res[key] != st[key]:
-                return {"status": "invalid", "reason": f"{key} {res[key]} is not the run's {st[key]}: the evaluator "
-                                                       f"or the harness changed; recalibrate with `kforge noise`"}
-        board_us = {b["case"]: b["us"] for b in st["incumbent"].get("board", []) if b.get("target")}
-        if not drift or not board_us or not res.get("timings"):
-            return res
-        missing = sorted(c for c in board_us if c not in res["timings"])
+        if pinned:
+            for key in ("evaluator_sha", "harness_sha"):
+                if st.get(key) and res.get(key) and res[key] != st[key]:
+                    return {"status": "invalid", "reason": f"{key} {res[key]} is not the run's {st[key]}: the "
+                                                           f"evaluator or the harness changed; recalibrate with "
+                                                           f"`kforge noise`"}
+        ref = board if board is not None else (st["incumbent"].get("board", []) if pinned else [])
+        board_us = {b["case"]: b["us"] for b in ref if b.get("target")}
+        timings = res.get("timings") or {}
+        if board_us:
+            missing = sorted(c for c in board_us if c not in timings)
+        else:
+            missing = [p for p in self.op.target_cases if not any(fnmatch(c, p) for c in timings)]
         if missing:
             return dict(res, status="error", reason=f"target cases missing from the result: {missing}")
+        if not board_us:
+            return res
         drift = [median([r["inc_us"] for r in t["runs"]]) / board_us[c] - 1
-                 for c, t in res["timings"].items() if c in board_us and t.get("runs")]
+                 for c, t in timings.items() if c in board_us and t.get("runs")]
         if drift and median(drift) > DRIFT:
             return dict(res, status="contaminated",
                         reason=f"incumbent ran {median(drift):+.1%} against its calibration: GPU contention?")
@@ -350,7 +359,7 @@ class Loop:
                 return isa.table(res)
         return ""
 
-    def _task_text(self, aid: str, task: Task, rebased_on: str = "") -> str:
+    def _task_text(self, aid: str, task: Task, rebased_on: str = "", landed: bool = False) -> str:
         op, st, rows = self.op, self.ledger.state(), self.ledger.rows()
         prow = next((r for r in rows if r["id"] == task.parent["id"]), {})
         grave = self.dir / "graveyard.md"
@@ -358,11 +367,13 @@ class Loop:
             attempt_id=aid, beam=task.beam, parent=task.parent, idea=task.idea,
             rules=(self.repo / "prompts" / "attempt.md").read_text(), contract=(op.root / "CONTRACT.md").read_text(),
             tools=self.wrappers(),
-            board=st["incumbent"].get("board", []), parent_isa=self._parent_isa(task.parent),
+            board=st["incumbent"].get("board", []),
+            parent_isa=st["incumbent"].get("isa", "") if rebased_on or landed else self._parent_isa(task.parent),
             parent_reasons=prow.get("reasons", []), rows=rows,
             graveyard=[ln for ln in grave.read_text().splitlines() if ln.startswith("- ")] if grave.exists() else [],
             notes=[i.text for i in inbox.items(self.dir) if i.kind == "note"],
-            reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)), rebased_on=rebased_on)
+            reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)), rebased_on=rebased_on,
+            parent_landed=landed)
         return build_task(op, ctx, self.repo)
 
     def run_task(self, task: Task) -> dict:
@@ -377,32 +388,58 @@ class Loop:
             return self._finish(row, Verdict("inconclusive", reasons=[f"loop error: {type(e).__name__}: {e}"]),
                                 bury=False)
 
-    def _rebase_base(self, task: Task) -> dict | None:
-        """The incumbent to start from instead of an attempt parent judged against an older incumbent: its kernel
-        lacks every promotion since, so editing it measures those promotions' absence, not the idea."""
-        if task.beam.kind not in ("near_miss", "structural") or task.parent["id"] == (task.inc or {}).get("id"):
-            return None
-        prow = next((r for r in self.ledger.rows() if r["id"] == task.parent["id"]), {})
+    def _ancestry(self, row_id: str) -> set:
+        """Ids of a row and its parents (tidies and promotions included): every change in that kernel."""
+        parent = {r["id"]: r.get("parent") for r in self.ledger.rows()}
+        out = set()
+        while row_id and row_id not in out:
+            out.add(row_id)
+            row_id = parent.get(row_id)
+        return out
+
+    def _start_from(self, task: Task) -> tuple:
+        """(directory the attempt starts from, incumbent it was rebased on or None, whether the parent's change has
+        landed). A near-miss or structural parent judged against an older incumbent lacks every promotion since:
+        editing it would measure their absence, so the attempt starts from the incumbent with the parent's diff to
+        re-apply. A parent already in the incumbent's lineage needs no diff."""
+        parent_dir = self.path(task.parent["dir"])
         inc = task.inc or self.ledger.state()["incumbent"]
-        patch = self.path(task.parent["dir"]) / "diff.patch"
-        stale = prow.get("vs") and prow["vs"] != inc["id"]
-        return inc if stale and patch.exists() and patch.read_text().strip() else None
+        if task.file is not None or task.beam.kind not in ("near_miss", "structural") or task.parent["id"] == inc["id"]:
+            return parent_dir, None, False
+        if task.parent["id"] in self._ancestry(inc["id"]):
+            return self.path(inc["dir"]), None, True
+        prow = next((r for r in self.ledger.rows() if r["id"] == task.parent["id"]), {})
+        patch = parent_dir / "diff.patch"
+        if prow.get("vs") and prow["vs"] != inc["id"] and patch.exists() and patch.read_text().strip():
+            return self.path(inc["dir"]), inc, False
+        return parent_dir, None, False
+
+    def _snapshot(self, aid: str, name: str, src: Path | None = None) -> Path:
+        """Run-owned copy of a directory's editable files as the attempt saw them (an agent can rewrite anything in
+        its own directory, and a tidy rewrites the incumbent's checkpoint in place)."""
+        d = self.dir / "meta" / f"{aid}.{name}"
+        if src is not None:
+            d.mkdir(parents=True, exist_ok=True)
+            for f in self.op.editable:
+                if (src / f).exists():
+                    shutil.copyfile(src / f, d / f)
+        return d
 
     def _attempt(self, row: dict, task: Task) -> dict:
         aid = row["id"]
         adir = self.dir / "attempts" / aid
-        base = self._rebase_base(task) if task.file is None else None
+        src, base, landed = self._start_from(task)
+        self._prepare(adir, src)
+        self._snapshot(aid, "start", src)
+        self._snapshot(aid, "inc", self.path((task.inc or self.ledger.state()["incumbent"])["dir"]))
         if base is not None:
-            self._prepare(adir, self.path(base["dir"]))
             shutil.copyfile(self.path(task.parent["dir"]) / "diff.patch", adir / "parent.diff.patch")
             row["rebased_on"] = base["id"]
-        else:
-            self._prepare(adir, self.path(task.parent["dir"]))
         if task.file is not None:
             shutil.copyfile(task.file, adir / self.op.editable[0])
             row["source"] = "human"
         else:
-            (adir / "TASK.md").write_text(self._task_text(aid, task, base["id"] if base is not None else ""))
+            (adir / "TASK.md").write_text(self._task_text(aid, task, base["id"] if base is not None else "", landed))
             self.log(f"{aid}: agent ({task.beam.name}, parent {task.parent['id']})")
             res = self.agent_fn(adir, self.cfg, self.ro_dirs())
             row.update(cost_usd=round(res.cost_usd, 3), agent_s=round(res.seconds), turns=res.turns,
@@ -412,8 +449,7 @@ class Loop:
                 row.update(idea=a.get("idea", "") or task.idea, expected_gain_pct=a.get("expected_gain_pct"),
                            arithmetic=a.get("arithmetic", ""), tags=a.get("tags", []), risk=a.get("risk", ""))
             if not res.ok:
-                parent = self.path(task.parent["dir"])
-                if not diff(parent, adir, self.op.editable)[1]:
+                if not diff(self._snapshot(aid, "start"), adir, self.op.editable)[1]:
                     row["infra"] = not res.cost_usd       # no answer and no spend: the API was not reachable
                     return self._finish(row, Verdict("inconclusive", reasons=[f"agent: {res.error}"]), bury=False)
                 row["idea"] = row.get("idea") or f"(the agent ended without an answer: {res.error[:120]})"
@@ -434,12 +470,13 @@ class Loop:
         if moved:
             inc = start
         inc_dir = self.path(inc["dir"])
-        dlines, patch = diff(inc_dir, adir, op.editable)
+        snap = self._snapshot(row["id"], "inc")           # the incumbent's files as they were when the task began
+        dlines, patch = diff(snap if snap.exists() else inc_dir, adir, op.editable)
         (adir / "diff.patch").write_text(patch)
         row.update(dlines=dlines, vs=inc["id"])
         if task.waive:
             row["waived"] = task.waive
-        bar_lines = 0 if task.waive else dlines            # an operator's waiver drops the complexity bar only
+        bar_lines = min(dlines, 0) if task.waive else dlines   # a waiver drops the per-line bar, not the "simpler" path
         if not patch:
             return self._finish(row, Verdict("neutral", reasons=["no change to the incumbent"]), bury=False)
 
@@ -449,7 +486,7 @@ class Loop:
             same = v.objective is not None and v.objective >= -equal_tol(op.gates, self._target_noise())
             return v.verdict in ("win", "simpler", "neutral") and same
 
-        res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats, drift=not moved)
+        res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats, board=inc.get("board"))
         row["infra"] = res.get("status") in ("error", "gpu_busy", "contaminated")
         v = decide(res, op.gates, st["noise"], bar_lines)
         row.update(score_us=score_us(res), explore=v.verdict)
@@ -460,7 +497,7 @@ class Loop:
                              f"{st['incumbent']['id']} replaced meanwhile: port the change to the new incumbent"])
             return self._finish(row, v)
         if keep(v):
-            raw = self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats)
+            raw = self.evaluate("confirm", adir, inc_dir, row["id"], op.gates.confirm_repeats, board=inc.get("board"))
             row["infra"] = raw.get("status") in ("error", "gpu_busy", "contaminated")
             v = decide(raw, op.gates, st["noise"], bar_lines)
             if keep(v):
@@ -483,6 +520,7 @@ class Loop:
     def _promote(self, row: dict, adir: Path, res: dict, tidy: bool) -> None:
         op, st = self.op, self.ledger.state()
         old = st["incumbent"]
+        prow = next((r for r in self.ledger.rows() if r["id"] == row.get("parent")), {})
         tidy = tidy and self.path(old["dir"]).is_relative_to(self.dir)   # never rewrite an op's checkpoint
         if tidy:                                           # same checkpoint, readable code; keep the raw version
             cdir = self.path(old["dir"])
@@ -510,6 +548,8 @@ class Loop:
             if not tidy:
                 s["promotions"] += 1
                 s["pending_tidy"] = self.cfg.tidy
+                if prow.get("verdict") == "near_miss":     # its change has landed: no more expansions of it
+                    s["expanded"][prow["id"]] = MAX_EXPAND
 
         self.ledger.update_state(save)
         self.log(f"{row['id']}: promoted to {cdir.name}")

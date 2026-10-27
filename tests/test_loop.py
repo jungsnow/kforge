@@ -365,3 +365,93 @@ def test_a_near_miss_made_before_a_promotion_is_ported_to_the_new_incumbent(kb):
     row = loop.run_task(task)
     assert seen["kernel"] == (loop.path(inc["dir"]) / "kernel.cu").read_text()
     assert seen["patch"] and "parent.diff.patch" in seen["task"] and row["rebased_on"] == inc["id"]
+
+
+# -- review regressions (2026-10-27): rebase ancestry, outage accounting, the drift reference, waiver vs simpler
+
+def test_a_structural_parent_already_in_the_incumbent_is_not_reapplied(kb):
+    from kforge.config import load_run, write_run
+    seen = {}
+
+    class Agent(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            if self.calls == 2:                     # the structural attempt after its own win and the tidy of it
+                seen["task"] = (adir / "TASK.md").read_text()
+                seen["patch"] = (adir / "parent.diff.patch").exists()
+                seen["kernel"] = (adir / "kernel.cu").read_text()
+            return super().__call__(adir, cfg, ro_dirs)
+
+    loop = make(kb, Agent("// cost: 80\nint a;\n__global__ void k() {}\n",
+                          "// cost: 80\n// why\nint a;\n__global__ void k() {}\n",
+                          "// cost: 79\nint a;\n__global__ void k() {}\n"), tidy=True)
+    cfg = load_run(loop.dir)
+    cfg.beams = [Beam("w8", "structural", 1, "redesign")]
+    write_run(loop.dir, cfg)
+    loop.run(3, poll_s=0.001)
+    assert not seen["patch"] and "already in" in seen["task"] and "First re-apply" not in seen["task"]
+    assert seen["kernel"] == (loop.path(loop.ledger.state()["incumbent"]["dir"]) / "kernel.cu").read_text()
+
+
+def test_an_agent_outage_on_a_rebased_attempt_is_an_infrastructure_failure(kb):
+    loop = make(kb, FakeAgent("// cost: 99\n__global__ void k() {}\n", "// cost: 85\n__global__ void k() {}\n"))
+    loop.run(2, poll_s=0.001)
+    rows = loop.ledger.rows()
+    inc = loop.ledger.state()["incumbent"]
+    from kforge.loop import Task
+    loop.agent_fn = lambda adir, cfg, ro: AgentResult(False, error="API unreachable")     # no spend
+    row = loop.run_task(Task(Beam("nm", "near_miss"), {"id": "0001", "dir": rows[0]["dir"]}, inc=dict(inc)))
+    assert row.get("rebased_on") == inc["id"] and row["verdict"] == "inconclusive" and row.get("infra")
+
+
+def test_a_promotion_during_the_gpu_wait_does_not_read_as_contention(kb):
+    calls = []
+
+    def submit(job_id, mode, cand, inc, out_dir, cases, repeats):
+        calls.append(mode)
+        if mode == "explore" and calls.count("explore") == 1:   # another worker promotes a 20 % faster kernel
+            new = loop.dir / "checkpoints" / "01-fast"
+            new.mkdir(parents=True)
+            (new / "kernel.cu").write_text("// cost: 80\n__global__ void k() {}\n")
+            loop.ledger.update_state(lambda s: s["incumbent"].update(
+                id="0999", perf_id="0999", dir="checkpoints/01-fast",
+                board=[dict(b, us=80.0) for b in s["incumbent"]["board"]]))
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    loop = make(kb, FakeAgent("// cost: 95\n__global__ void k() {}\n"), submit=submit)
+    loop.busy_tries = 4
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[0]
+    assert calls.count("explore") == 1                           # no "contaminated" retries
+    assert row["verdict"] == "near_miss" and "incumbent changed" in row["reasons"][0] and not row.get("infra")
+
+
+def test_a_waived_kernel_that_removes_code_at_equal_speed_is_still_simpler(kb):
+    loop = make(kb, FakeAgent())
+    f = kb / "mine.cu"
+    f.write_text("// cost: 100\n")
+    inbox.add(loop.dir, "try", "mine", f, "operator says so")
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[-1]
+    assert row["dlines"] < 0 and row["verdict"] == "simpler" and row.get("promoted")
+
+
+def test_missing_target_cases_are_caught_in_every_mode(kb):
+    loop = make(kb, FakeAgent())
+    board = loop.ledger.state()["incumbent"]["board"] + [dict(loop.ledger.state()["incumbent"]["board"][0],
+                                                               case="P8K_s21")]
+    res = {"status": "ok", "timings": {"P8K_s20": {"target": True, "runs": [{"cand_us": 90.0, "inc_us": 100.0}]}}}
+    assert loop.sanity(dict(res), board=board)["status"] == "error"
+    assert loop.sanity({"status": "ok", "timings": {}}, pinned=False)["status"] == "error"
+    assert loop.sanity(dict(res), pinned=False)["status"] == "ok"   # every target pattern of the op matched
+
+
+def test_a_near_miss_is_retired_once_a_child_of_it_is_promoted(kb):
+    from kforge.beams import MAX_EXPAND
+    loop = make(kb, FakeAgent("// cost: 99\n__global__ void k() {}\n", "// cost: 85\n__global__ void k() {}\n"))
+    loop.run(1, poll_s=0.001)
+    assert loop.ledger.rows()[0]["verdict"] == "near_miss"
+    from kforge.loop import Task
+    inc = loop.ledger.state()["incumbent"]
+    row = loop.run_task(Task(Beam("nm", "near_miss"), {"id": "0001", "dir": loop.ledger.rows()[0]["dir"]},
+                             inc=dict(inc)))
+    assert row.get("promoted") and loop.ledger.state()["expanded"]["0001"] == MAX_EXPAND
