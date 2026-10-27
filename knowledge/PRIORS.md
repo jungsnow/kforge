@@ -143,7 +143,12 @@ Tags: lazy-rescale, bf16-exact-softmax, online-softmax, fp32-accum, split-k
   production's level.
 - **Lazy rescale** with a 2^8 threshold is fine for bf16 P. With fp8 P (MV-5076) it raised rel_l2 from 0.015 to
   0.019, so use an exact rescale there.
-- **Split-K partials stay fp32.** bf16 partials were 3.5 % faster and had +50 % error (MV-5244, rejected).
+- **Split-K partials in fp16, not fp32 or bf16** (MV-5244 session, k17, mi300-8 GPU 7, 2026-10-28). Halving the
+  partial traffic paid +6.6 % at both decode trace configs cold (8K 150.3 -> 140.9 us, 100K 152.1 -> 142.5 us),
+  +3.5-10 % at every split size (S = 1 unchanged) and +12 % in a sustained loop at the 750 W cap. Mean head error
+  rose ~1 % (1.98e-6 -> 2.00e-6). bf16 partials, the same bytes, were 3.5 % faster with +50 % error (rejected).
+  fp16 tops out at 65504: store each split's O already divided by its own l (then |O| <= max |v|). Raw sums of p * v
+  over a flat 2048-key split can overflow.
 - **LDS exchange between lanes of one wave** needs `fence(wavefront)` plus a wave barrier. Without them the compiler
   reused stale V^T loads (MV-5076).
 
@@ -174,6 +179,11 @@ Tags: launch, measurement, power
 - **Output buffer placement** (mi300-9, 2026-10-27): at P100k_s20, the same kernel measured 13.08-13.54 ms with
   four separate output buffers and 12.60-12.65 ms with one shared buffer. kforge's MV-5243 evaluator gives the
   candidate and the incumbent the same buffer for that reason. 8K was unaffected.
+- **A/A offsets that last one job** (kforge mv5244-a, mi300-8 GPU 5, 2026-10-28). Two A/A calibrations of the same
+  decode kernel, 5 runs each, showed per-case offsets that held in every run of a job and moved between jobs:
+  D100k_B1 -2.1 % (all 5 runs) in the first, the D100k trace config +1.3 % (all 5 runs) in the second. One job's
+  per-case noise estimate swung 0.9-4.4 % for the same case. More runs in a job do not remove such an offset. The
+  geomean over target cases cancels part of it (objective medians -0.3 % and +0.4 %), so keep the bar well above it.
 - **Autotune.** Autotuned Triton kernels can pick a different config per run, depending on load: aiter
   `_sparse_attn_prefill_kernel` gave 387 vs 504 us. aiter turned that autotune off by default in #5590. Pin
   configs before comparing.
