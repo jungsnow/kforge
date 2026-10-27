@@ -49,7 +49,12 @@ repeated calls; rows with no keys exactly zero.
 
 ### Where it stands
 
-- v10.5 (this checkpoint): 8K trace ~151.5 us (4.82x production, 48 % of measured HBM), 100K ~154.2 us (40 %);
-  3.5-13x production at every graph size; T = 1-2 at 0.86-0.89x of the best vendor candidates (~25 us).
+- Checkpoint 02 (the start): two main kernels by graph size. Below T = 96 it uses the v10.5 tile loop plus prefill
+  run checkpoints 01, 05 and 06. From T = 96 it uses the PV dim split. Timings: 8K trace 147.1 us, 100K 150.9 us,
+  1.023-1.099x over v10.5 at all 13 graph sizes (mi300-8 GPU 7).
+- Checkpoint 01 (v10.5): 8K trace ~151.5 us (4.82x production, 48 % of measured HBM), 100K ~154.2 us (40 %);
+  T = 1-2 at 0.86-0.89x of the best vendor candidates (~25 us).
+- The harness's decode indices are 512 random 4-token pools per row: rows of one prompt share ~25 % of their keys at
+  8K and almost none at 100K. L2-order gains are partly a property of this bench.
 - The prefill sibling (MV-5243, kforge run mv5243-a) shares this tile loop and is 17 % past it: see the run's
   checkpoints 01-08 (each with diff.patch and NOTES.md).
