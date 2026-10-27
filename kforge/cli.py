@@ -23,7 +23,10 @@ DEFAULT_BEAMS = [Beam("exploit", "exploit", 2, "small focused changes to the inc
 
 
 def run_dir(name: str) -> Path:
-    d = REPO / "runs" / name
+    """A run by name (REPO/runs/NAME) or by path (a run kept in another worktree, e.g. for publish from main)."""
+    d = Path(name).expanduser()
+    if not (d / "run.toml").exists():
+        d = REPO / "runs" / name
     if not (d / "run.toml").exists():
         sys.exit(f"no run {name!r} (expected {d}/run.toml); create it with `kforge init-run`")
     return d
@@ -71,7 +74,9 @@ def cmd_status(a):
           f"verdicts {dict(Counter(r['verdict'] for r in rows))}; cost ${sum(r.get('cost_usd') or 0 for r in rows):.2f}")
     flags = [f for f in ("PAUSE", "STOP") if (d / f).exists()]
     pending = [i for i in inbox.items(d) if i.kind != "note" and i.id not in st["inbox_done"]]
-    print(f"flags: {flags or 'none'}; inbox pending: {len(pending)}; loop running: {(d / 'loop.pid').exists()}")
+    pid_file = d / "loop.pid"
+    running = pid_file.exists() and _alive(int(pid_file.read_text().strip() or 0))
+    print(f"flags: {flags or 'none'}; inbox pending: {len(pending)}; loop running: {running}")
     tsv = d / "results.tsv"
     if tsv.exists():
         print("\n" + "\n".join(tsv.read_text().splitlines()[-a.last - 1:]))
