@@ -10,7 +10,7 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 
-from . import evaluate, harvest, inbox, knowledge, museum, publish, report, selftest, side
+from . import evaluate, harvest, inbox, knowledge, museum, profile, publish, report, selftest, side
 from .config import Beam, RunCfg, load_hosts, load_op, load_run
 from .loop import Loop, _alive, init_run
 from .node import isa
@@ -109,7 +109,7 @@ def cmd_flag(name, present):
 TOOL_TIMEOUT_S = 540        # under the agent's 10-minute Bash limit; the node gives up waiting for the GPU sooner
 
 
-def _attempt_job(a, mode: str) -> dict:
+def _attempt_job(a, mode: str, extra: dict | None = None) -> dict:
     """An agent's tool call. Only run-owned files are trusted: the agent can write anything in its attempt dir."""
     run, adir = Path(a.run).resolve(), Path(a.attempt).resolve()
     meta = run / "meta" / f"{adir.name}.json"
@@ -119,7 +119,7 @@ def _attempt_job(a, mode: str) -> dict:
     n = len(list((adir / "eval").glob(f"{mode}-*"))) if (adir / "eval").exists() else 0
     return evaluate.submit(run.parent.parent, loop.op, loop.host, f"{run.name}-{adir.name}-{mode}{n}", mode, adir,
                            Path(json.loads(meta.read_text())["parent_dir"]), adir / "eval" / f"{mode}-{n}",
-                           list(loop.op.target_cases), 1, poll_s=5, timeout_s=TOOL_TIMEOUT_S)
+                           list(loop.op.target_cases), 1, poll_s=5, timeout_s=TOOL_TIMEOUT_S, extra=extra)
 
 
 def cmd_compile(a):
@@ -167,9 +167,28 @@ def cmd_bench(a):
         print(f"{case}: yours {r['cand_us']:.1f} us, parent {r['inc_us']:.1f} us, speedup {r['inc_us'] / r['cand_us']:.3f}x")
 
 
+def _profile_extra(a) -> dict:
+    extra = {}
+    if getattr(a, "cases", None):
+        extra["cases"] = [c.strip() for c in a.cases.split(",") if c.strip()]
+    if getattr(a, "seconds", None):
+        extra["seconds"] = a.seconds
+    return extra
+
+
+def cmd_profile(mode: str):
+    def go(a):
+        res = _attempt_job(a, mode, _profile_extra(a))
+        print(profile.render(mode, res))
+        if res.get("status") != "ok":
+            sys.exit(1)
+    return go
+
+
 def cmd_dev(a):
     from . import dev
-    dev.run(REPO, a.op, a.host, a.mode, Path(a.cand), Path(a.base), a.repeats, gate=not a.no_gate)
+    dev.run(REPO, a.op, a.host, a.mode, Path(a.cand), Path(a.base), a.repeats, gate=not a.no_gate,
+            extra=_profile_extra(a))
 
 
 # -- hosts and knowledge
@@ -286,10 +305,17 @@ def parser() -> argparse.ArgumentParser:
     add("compile", cmd_compile, "(agent tool) build on the GPU host, print the ISA table", *tool)
     add("check", cmd_check, "(agent tool) correctness on small cases", *tool)
     add("bench", cmd_bench, "(agent tool) rough timing against the parent on two cases", *tool)
+    prof = ((("--cases",), {"default": None, "help": "comma-separated trace cases, e.g. P100k_s21,P8K_s20"}),
+            (("--seconds",), {"type": float, "default": None, "help": "power: seconds per kernel per round"}))
+    add("counters", cmd_profile("counters"), "(agent tool) L2 counters of your kernel and the parent", *tool, *prof)
+    add("power", cmd_profile("power"), "(agent tool) watts, GFX clock and time per call, yours and the parent's",
+        *tool, *prof)
+    add("trace", cmd_profile("trace"), "(agent tool) thread-trace summary of yours and the parent (P100k_s20)",
+        *tool, *prof)
     add("dev", cmd_dev, "fast dev loop outside any run: compile / check / bench / explore a kernel dir against another",
-        (("mode",), {"choices": ("compile", "check", "bench", "explore")}), "cand", "base",
-        (("--op",), {"required": True}), (("--host",), {"required": True}),
-        (("--repeats",), {"type": int, "default": 2}),
+        (("mode",), {"choices": ("compile", "check", "bench", "explore", "counters", "power", "trace")}), "cand",
+        "base", (("--op",), {"required": True}), (("--host",), {"required": True}),
+        (("--repeats",), {"type": int, "default": 2}), *prof,
         (("--no-gate",), {"action": "store_true", "help": "skip the GPU idle gate (shared GPU: a rough signal only)"}))
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))

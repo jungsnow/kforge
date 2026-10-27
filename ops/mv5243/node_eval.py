@@ -7,6 +7,8 @@ node_edge.py), so a faulting kernel cannot kill the job and the GPU is released 
 """
 from __future__ import annotations
 
+import collections
+import csv
 import fnmatch
 import hashlib
 import json
@@ -14,9 +16,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from kforge.node import hipext
+from kforge.node import att, hipext
 from kforge.node.fetch import fetch
 
 HERE = Path(__file__).resolve().parent
@@ -197,6 +200,9 @@ def evaluate(job) -> dict:
         return {**out, "status": "ok" if cand.ok else "build_fail"}
     if not cand.ok:
         return {**out, "status": "build_fail", "reason": "the candidate did not build"}
+    if job.mode in PROFILERS:
+        mods = [("cand", cand)] + ([("base", inc)] if inc is not None and inc.ok else [])
+        return {**out, "status": "ok", "profile": PROFILERS[job.mode](job, mods)}
     if inc is None or not inc.ok:
         return {**out, "status": "error", "reason": "no incumbent build to compare with"}
     if job.mode == "bench":                     # an agent's own rough timing: not a verdict, no checks
@@ -327,3 +333,136 @@ def prebuild(job) -> None:
     for d in (job.cand, job.inc):
         if (d / "kernel.cu").exists():
             build(job, d)
+
+
+# -- profiling modes: L2 counters, power and clock, thread trace (agent tools and `kforge dev`) ------------------------
+TCC = ("TCC_HIT_sum", "TCC_MISS_sum", "TCC_REQ_sum", "TCC_EA0_RDREQ_sum")
+
+
+def profile_case(name: str) -> tuple:
+    """P100k_s20 -> (100000, "s20"); P8K_s21 -> (8192, "s21"). k means thousands and K 1024s, as in the harness's
+    case names."""
+    m = re.fullmatch(r"P(\d+)([kK])_(s\d+)", name)
+    if not m:
+        raise ValueError(f"a profile case looks like P100k_s20 or P8K_s20, not {name!r}")
+    return int(m.group(1)) * (1000 if m.group(2) == "k" else 1024), m.group(3)
+
+
+def _runner(b, case: str, how: str, amount) -> list:
+    isl, step = profile_case(case)
+    return [sys.executable, str(HERE / "node_profile_run.py"), b.so, str(isl), step, how, str(amount)]
+
+
+def _kernels(b) -> str:
+    return "|".join(re.escape(g) for g in b.globals) or "."
+
+
+def counters(job, mods: list) -> dict:
+    """TCC (L2) request, hit, miss and memory-read counts of one call per case, candidate and base."""
+    out = {}
+    for alias, b in mods:
+        for case in job.extra.get("cases") or ["P100k_s20", "P8K_s20"]:
+            d = job.work / f"ctr_{alias}_{case}"
+            d.mkdir(parents=True, exist_ok=True)
+            cmd = ["rocprofv3", "--pmc", *TCC, "--kernel-include-regex", _kernels(b), "-d", str(d), "-o", "run",
+                   "--output-format", "csv", "--", *_runner(b, case, "once", 1)]
+            try:
+                p = subprocess.run(cmd, cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
+                                   timeout=900)
+                err = (p.stderr or p.stdout)[-800:]
+            except subprocess.TimeoutExpired:
+                err = "rocprofv3 timed out"
+            vals = collections.defaultdict(float)
+            for f in d.rglob("*counter_collection.csv"):
+                with open(f) as fh:
+                    for r in csv.DictReader(fh):
+                        vals[r["Counter_Name"]] += float(r["Counter_Value"])
+            if not vals:
+                out.setdefault(alias, {})[case] = {"error": err}
+                continue
+            hit, miss = vals.get("TCC_HIT_sum", 0.0), vals.get("TCC_MISS_sum", 0.0)
+            out.setdefault(alias, {})[case] = {**{k: vals[k] for k in TCC if k in vals},
+                                              "l2_hit_rate": hit / (hit + miss) if hit + miss else None}
+    return out
+
+
+def _smi(gpu: int) -> tuple:
+    """(socket watts, mean GFX clock MHz over the XCDs) from one amd-smi sample."""
+    p = subprocess.run(["amd-smi", "metric", "-g", str(gpu), "--power", "--clock"], capture_output=True, text=True,
+                       timeout=30)
+    watts, clocks, in_gfx = None, [], False
+    for line in p.stdout.splitlines():
+        t = line.strip()
+        if t.startswith("SOCKET_POWER"):
+            watts = float(t.split(":", 1)[1].split()[0])
+        if re.match(r"GFX_\d+:", t):
+            in_gfx = True
+            continue
+        if in_gfx and t.startswith("CLK:"):
+            clocks.append(float(t.split(":", 1)[1].split()[0]))
+            in_gfx = False
+    return watts, (sum(clocks) / len(clocks) if clocks else None)
+
+
+def power(job, mods: list) -> dict:
+    """Socket power and GFX clock while each module runs back to back on one case, two rounds in alternating order.
+    At the 750 W cap the time follows energy: a change that lowers the clock spends more energy per cycle."""
+    case = (job.extra.get("cases") or ["P100k_s20"])[0]
+    secs = float(job.extra.get("seconds", 12))
+    out = {alias: {"case": case, "watts": [], "mhz": [], "us_per_call": []} for alias, _ in mods}
+    for rnd in range(2):
+        for alias, b in (mods if rnd == 0 else list(reversed(mods))):
+            p = subprocess.Popen(_runner(b, case, "loop", secs), cwd=job.cfg["optests"], env=_env(job),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            line = ""
+            while line.strip() != "start" and p.poll() is None:
+                line = p.stdout.readline()
+            t0 = time.time()
+            time.sleep(3)                                   # let the clock settle at the cap
+            while p.poll() is None and time.time() - t0 < secs - 1:
+                w, mhz = _smi(job.gpu)
+                if w is not None:
+                    out[alias]["watts"].append(w)
+                if mhz is not None:
+                    out[alias]["mhz"].append(mhz)
+                time.sleep(1)
+            rest, err = p.communicate(timeout=secs + 120)
+            m = re.search(r"us_per_call ([\d.]+)", rest)
+            if m:
+                out[alias]["us_per_call"].append(float(m.group(1)))
+            elif p.returncode:
+                out[alias]["error"] = err[-800:]
+    for v in out.values():
+        for k in ("watts", "mhz", "us_per_call"):
+            v[k] = round(sum(v[k]) / len(v[k]), 1) if v[k] else None
+    time.sleep(6)       # the GPU-busy reading lags: let our own load decay before the job's co-tenant check
+    return out
+
+
+def trace(job, mods: list) -> dict:
+    """Thread trace of one call (P100k_s20 unless --cases says otherwise), summarized per loop pass and per tile."""
+    case = (job.extra.get("cases") or ["P100k_s20"])[0]
+    lib = job.cfg.get("att_decoder")
+    if not lib:
+        return {"error": "this host has no att_decoder path in its op config (hosts.toml)"}
+    out = {}
+    for alias, b in mods:
+        d = job.work / f"att_{alias}"
+        d.mkdir(parents=True, exist_ok=True)
+        cmd = ["rocprofv3", "--att", "--att-library-path", lib, "--att-activity", "10", "--kernel-include-regex",
+               _kernels(b), "-d", str(d), "--", *_runner(b, case, "once", 1)]
+        try:
+            p = subprocess.run(cmd, cwd=job.cfg["optests"], env=_env(job), capture_output=True, text=True,
+                               timeout=1500)
+            err = (p.stderr or p.stdout)[-800:]
+        except subprocess.TimeoutExpired:
+            err = "rocprofv3 --att timed out"
+        stats = sorted(d.rglob("stats_*.csv"), key=lambda f: f.stat().st_size)
+        if not stats:
+            out[alias] = {"error": err}
+            continue
+        out[alias] = {"case": case, **att.summarize(stats[-1])}
+    return out
+
+
+PROFILERS = {"counters": counters, "power": power, "trace": trace}

@@ -14,7 +14,7 @@ from .transport import Transport, TransportError, make_transport
 
 PACKAGE_DIRS = ("kforge", "ops")
 DEADLINE_S = {"compile": 1200, "quick": 900, "bench": 900, "explore": 3600, "confirm": 3 * 3600, "noise": 3 * 3600,
-              "bakeoff": 6 * 3600}
+              "bakeoff": 6 * 3600, "counters": 2400, "power": 900, "trace": 3600}
 POLL_FAILURES = 6           # consecutive failed polls before a job is given up (kubectl hiccups are common)
 SKIP = ("__pycache__", ".pytest_cache", "bakeoff", "scout")
 SKIP_PREFIX = ("repro-", "selftest-")          # outputs written next to checkpoints and ops

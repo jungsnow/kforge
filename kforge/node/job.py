@@ -18,8 +18,9 @@ from pathlib import Path
 
 from . import gpu
 
-GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff")
-LOCK_WAIT_S = {"quick": 420, "bench": 420}       # an agent's own jobs give up sooner than the run's evaluations
+GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff", "counters", "power", "trace")
+LOCK_WAIT_S = {"quick": 420, "bench": 420,        # an agent's own jobs give up sooner than the run's evaluations
+               "counters": 420, "power": 420, "trace": 420}
 RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
 
 

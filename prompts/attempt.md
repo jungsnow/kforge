@@ -13,6 +13,15 @@ What you can do:
 - `{bench}` times your kernel against the parent on two representative cases, one run (about a minute, GPU time
   shared with the run, so use it for decisions, not curiosity). It is rough: run-to-run drift is a few percent.
   Use it to choose between variants of your idea; the evaluator decides with more runs, more cases and hidden ones.
+- Profilers, each showing your kernel next to the parent (GPU time like `{bench}`; a few minutes each):
+  - `{counters}` reads L2 (TCC) requests, hits, misses and memory reads for one call per case (default P100k_s20 and
+    P8K_s20; `--cases P100k_s23,P8K_s21` picks others). Use it when you change a gather, store or output layout:
+    the request count must not grow (one scattered output layout once added 50 M requests per call).
+  - `{power}` runs each kernel back to back and reports socket watts, mean GFX clock and time per call. The card runs
+    this kernel at its 750 W power cap, so time follows energy: a change that removes stalls but not work mostly
+    lowers the clock.
+  - `{trace}` takes a thread trace of one P100k_s20 call and summarizes the hottest loop body: cycles per pass, per
+    instruction class, one tile split into MFMA runs and the gaps between them, and the top stalls.
 - Read the files in the reading list: museum cards (optimized kernels from other teams, broken into techniques) and
   the knowledge base (CDNA3/CDNA4 facts and lessons from earlier attempts).
 

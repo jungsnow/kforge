@@ -21,7 +21,7 @@ from .config import Beam, RunCfg, load_hosts, load_op, load_run, write_run
 from .decide import Verdict, decide, equal_tol, geomean, median, speedups
 from .ledger import Ledger
 from .node import isa
-from .prompt import PromptCtx, build_task
+from .prompt import PROFILE_TOOLS, TOOLS, PromptCtx, build_task
 
 BURY = ("check_fail", "regress", "neutral")      # evidence that an idea does not work; never inconclusive results
                                                  # (structural beams: only check_fail; slower steps are their lineage)
@@ -326,9 +326,11 @@ class Loop:
         bindir = self.dir / "bin"
         bindir.mkdir(exist_ok=True)
         out = {}
-        for name in ("compile", "check", "bench"):
+        for name in TOOLS:
             w = bindir / name
-            body = f'#!/bin/sh\nexec "{sys.executable}" -I -m kforge.cli {name} --run "{self.dir}" --attempt "$PWD"\n'
+            args = ' "$@"' if name in PROFILE_TOOLS else ""       # the profilers take --cases / --seconds
+            body = (f'#!/bin/sh\nexec "{sys.executable}" -I -m kforge.cli {name} --run "{self.dir}" --attempt "$PWD"'
+                    f'{args}\n')
             if not w.exists() or w.read_text() != body:
                 w.write_text(body)
                 w.chmod(0o555)

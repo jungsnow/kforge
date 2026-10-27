@@ -7,6 +7,10 @@ from pathlib import Path
 
 from .config import Beam, Op
 
+# The agent's tools: wrapper scripts the loop writes into runs/RUN/bin; prompts/attempt.md describes each.
+TOOLS = ("compile", "check", "bench", "counters", "power", "trace")
+PROFILE_TOOLS = ("counters", "power", "trace")
+
 JOBS = {
     "exploit": "Make one focused change to the incumbent that should make the target cases faster. Prefer a change "
                "that the ISA table or the arithmetic says matters.",
@@ -39,7 +43,7 @@ class PromptCtx:
     graveyard: list = field(default_factory=list)      # lines of graveyard.md
     notes: list = field(default_factory=list)          # human notes, oldest first
     reading: list = field(default_factory=list)        # museum.Doc
-    tools: dict = field(default_factory=lambda: {n: f"./{n}" for n in ("compile", "check", "bench")})
+    tools: dict = field(default_factory=lambda: {n: f"./{n}" for n in TOOLS})
     rebased_on: str = ""                               # the parent predates this incumbent: its diff is to re-apply
     parent_landed: bool = False                        # the parent's change is already in the incumbent
 
@@ -79,7 +83,7 @@ FLAGS = (" If you need a compiler flag, put it in `flags.txt` (allowlisted: `-O0
 def rules_for(op: Op, rules: str, tools: dict | None = None) -> str:
     """The attempt rules with the op's own file names and the run's tool commands."""
     main = Path(op.editable[0])
-    tools = tools or {n: f"./{n}" for n in ("compile", "check", "bench")}
+    tools = tools or {n: f"./{n}" for n in TOOLS}
     return rules.format(main=main.name, parent=f"{main.stem}.parent{main.suffix}",
                         flags=FLAGS if "flags.txt" in op.editable else "", **tools)
 

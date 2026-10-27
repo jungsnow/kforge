@@ -3,7 +3,8 @@ host, outside any run. Results print and go to dev/<op>/ledger.jsonl, so dev mea
 
 Modes: compile (ISA tables), check (edge suite + one trace case), bench (two cases, no fp32 reference, so it fits beside
 a co-tenant's memory; --repeats separate jobs), explore (every target case with the full check, as the loop's explore
-stage; one job timing --repeats passes). Speedups are base time / candidate time: > 1 means the candidate is faster.
+stage; one job timing --repeats passes), and the profilers counters (L2), power (watts and clock) and trace (thread
+trace summary), each for the candidate next to the base. Speedups are base time / candidate time: > 1 = faster.
 """
 from __future__ import annotations
 
@@ -13,11 +14,12 @@ import statistics
 import time
 from pathlib import Path
 
-from . import evaluate
+from . import evaluate, profile
 from .config import load_hosts, load_op
 from .node import isa
 
-MODES = {"compile": "compile", "check": "quick", "bench": "bench", "explore": "explore"}
+MODES = {"compile": "compile", "check": "quick", "bench": "bench", "explore": "explore",
+         "counters": "counters", "power": "power", "trace": "trace"}
 
 
 def _speedups(res: dict, target_only: bool) -> dict:
@@ -33,7 +35,7 @@ def _speedups(res: dict, target_only: bool) -> dict:
 
 
 def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: Path, repeats: int = 1,
-        gate: bool = True, log=print) -> list[dict]:
+        gate: bool = True, log=print, extra: dict | None = None) -> list[dict]:
     """Submit `repeats` jobs (compile and check: one) and return their result dicts; log each to the dev ledger."""
     cand, base = Path(cand).resolve(), Path(base).resolve()
     for d in (cand, base):
@@ -50,7 +52,7 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
     for i in range(n):
         tag = f"dev{mode[0]}-{cand.name}-{time.strftime('%H%M%S')}"
         res = evaluate.submit(repo, op, host, tag, MODES[mode], cand, base, cand / "eval" / tag, list(op.target_cases),
-                              node_repeats, poll_s=5)
+                              node_repeats, poll_s=5, extra=extra)
         results.append(res)
         _report(mode, res, log, f"run {i + 1}/{n} " if n > 1 else "")
         _ledger(repo, op_name, host_name, mode, cand, base, gate, res)
@@ -58,6 +60,9 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
 
 
 def _report(mode: str, res: dict, log, prefix: str) -> None:
+    if mode in profile.MODES:
+        log(profile.render(mode, res))
+        return
     status = res.get("status")
     b = res.get("build", {})
     if mode == "compile" or not b.get("cand", {}).get("ok", True):
@@ -76,7 +81,8 @@ def _report(mode: str, res: dict, log, prefix: str) -> None:
             log(f"{prefix}{'PASS' if c.get('passed') else 'FAIL'} {note}")
     sp = _speedups(res, target_only=(mode == "explore"))
     for case, v in sp.items():
-        log(f"{prefix}{case:12s} {v['speedup']:.4f}x  runs {[round(x, 4) for x in v['runs']]}  cand {v['cand_us']:.0f} us")
+        runs = [round(x, 4) for x in v["runs"]]
+        log(f"{prefix}{case:12s} {v['speedup']:.4f}x  runs {runs}  cand {v['cand_us']:.0f} us")
     if sp:
         log(f"{prefix}geomean {statistics.geometric_mean(v['speedup'] for v in sp.values()):.4f}x")
     gpu = res.get("gpu") or {}
@@ -94,6 +100,6 @@ def _ledger(repo: Path, op: str, host: str, mode: str, cand: Path, base: Path, g
            "checks": len(res.get("checks", [])),
            "speedups": {k: round(v["speedup"], 4) for k, v in sp.items()},
            "cand_us": {k: round(v["cand_us"], 1) for k, v in sp.items()},
-           "resources": (res.get("build", {}).get("cand") or {}).get("resources")}
+           "resources": (res.get("build", {}).get("cand") or {}).get("resources"), "profile": res.get("profile")}
     with open(d / "ledger.jsonl", "a") as f:
         f.write(json.dumps(row) + "\n")
