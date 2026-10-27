@@ -19,18 +19,25 @@ kind = "stack"
 weight = 1
 
 [[beams]]
-name = "port-prefill"
+name = "l2-unit-order"
 kind = "structural"
-weight = 2
-budget_usd = 12.0
-agent_timeout_s = 5400
-tags = ["k-equals-v", "transpose-in-lds", "head-packing", "gather", "lazy-rescale", "lds-double-buffer"]
-brief = """The prefill sibling (kforge run mv5243-a, ~/work/kforge-run-mv5243/runs/mv5243-a/checkpoints/) started \
-from this kernel's tile loop and is 17 % past it. Port its tile-loop changes one per step; each run checkpoint has \
-diff.patch and NOTES.md with the measured gain and the traps."""
+weight = 1
+budget_usd = 10.0
+tags = ["xcd-remap", "sorted-gather", "gather", "memory"]
+brief = """The 8K trace config hits L2 only 16 % (v10.5) / 29 % (dim-split v8) of the time; DRAM reads equal the model bytes. Rows of one prompt share keys (partly a bench artifact: the bench cycles 16 prompts at 8K, 8 at 100K), and workgroup i runs on XCD i % 8. Order (row, split) units so units that share keys run on one XCD at the same time, and visit each unit's keys in row-id order (the prefill sibling's ballot-ranked 16-bucket sort, run checkpoints 03 and 08 of mv5243-a). Check ./counters (L2 hit rate) before and after."""
 steps = [
-  "Prefill run checkpoint 01: issue the next tile's LDS store (K row + v_perm + V^T) under the last 4 QK MFMA pairs, where no K reads remain (+2.0 % in prefill).",
-  "Prefill run checkpoints 05 and 06: one S MFMA accumulation chain; the key mask only in a row's (split's) last tile with the softmax scale folded into the exp fma (+0.8 % and +0.7 % in prefill).",
-  "Prefill run checkpoint 07, first half: PV split by dims (each wave owns 64 heads x 128 dims of O^T; P^T and the rescale factor cross LDS once per tile, double-buffered by tile parity; the barrier between the softmax and PV; the own head block's MFMAs around it), still reading V^T from LDS. Correct is enough for this step.",
-  "Prefill run checkpoint 07, second half: gather each wave's 256-B slice of every key and build the V^T operands with v_perm (V^T leaves LDS), with the lane chunk permutation x(c) = 4(c&3) + ((c>>2) ^ (c&2)) so the partial-output stores stay 64-B contiguous; check ./counters (TCC_REQ must not grow) and the merge kernel's reads.",
+  "Map (row, split) units to workgroups so that the units of rows sharing a prompt land on the same XCD and run together; measure the L2 hit rate with ./counters.",
+  "Inside a unit, visit the key groups in bucketed row-id order (ballot ranks, no barriers); measure again.",
 ]
+
+[[beams]]
+name = "lds-conflicts"
+kind = "exploit"
+weight = 1
+brief = """The dim-split kernel has ~5.6e5 LDS bank conflicts per dispatch (about 34 cycles per tile per workgroup) that v10.5 did not; the source is not found yet. Candidates: the P^T / alpha exchange records, the K store's chunk swizzle with the lane chunk permutation, the row-id list reads. Remove them without adding instructions."""
+
+[[beams]]
+name = "merge-and-small-T"
+kind = "exploit"
+weight = 1
+brief = """The merge kernel is ~10 % of the time at the trace configs and a 6-10 us no-op at S = 1 with the T x 32 grid; T = 1-16 is latency-bound (the best vendor candidates reach ~25 us at T = 1). Ideas: skip the merge launch or its work when no row was split, cap the merge grid by the rows that were split, merge 2-way splits in the main kernel (row_off has T spare int32 per call for counters; clear them with hipMemsetAsync), fewer splits at small T."""

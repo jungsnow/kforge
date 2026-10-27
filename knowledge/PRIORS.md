@@ -120,6 +120,9 @@ Tags: gather, memory, buffer-load, xcd-remap, kv-reuse-across-heads
   (TCC_REQ 298 -> 348 M) and, at P100k, 41 M fabric reads for the partial lines: 0.93x. Permuting which 16-B chunk
   each lane gathers, so that each store instruction writes 64 contiguous bytes per head, restored parity. Read
   TCC_REQ with rocprofv3 before and after any layout change.
+- **Partial-output stores count too** (MV-5244 session, 2026-10-28): the decode kernel's fp32 split partials stored as
+  16 B per lane with 64 B per head per instruction made 7.4e5 DRAM write requests (64 B) at the 8K trace config,
+  +40 % against the dim-split kernel's 32-B-per-lane pattern (5.3e5). Count write requests too, not only reads.
 - **Per-lane 64-bit gather addresses** (each dwordx4 covering 4 rows x 256 B) stall ~80-110 cycles per load at issue
   when a CU's 16 loads arrive together (~10 with an SGPR base). Buffer loads with 32-bit offsets ran no faster, so
   the stall is not where the time goes.

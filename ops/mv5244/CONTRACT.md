@@ -20,8 +20,9 @@ void decode(torch::Tensor q, torch::Tensor kv, torch::Tensor idx, torch::Tensor 
 ```
 
 - The binding allocates the split workspace for every call: `part_o` fp32 [U, 64, 512], `part_lse` fp32 [U, 64],
-  `row_off` int32 [T + 1], with U = min(max(T, 260), 32 T); it passes num_groups = U and variant = 0. Use less of
-  it if you like; you cannot have more. Keep the signature.
+  `row_off` int32 [2 T + 1] (row offsets in the first T + 1; the rest is free for per-row counters), with
+  U = min(max(T, 260), 32 T); it passes num_groups = U and variant = 0. Nothing is zeroed: clear what you rely on
+  with `hipMemsetAsync` in the launcher. Use less of it if you like; you cannot have more. Keep the signature.
 - Launch on the current HIP stream. Every kernel the call launches (main and merge) must be defined in `kernel.cu`.
   `hipMemsetAsync` / `hipMemcpyAsync` are allowed. Do not define a `PYBIND11_MODULE` (the binding does).
 
