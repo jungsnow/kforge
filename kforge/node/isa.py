@@ -5,6 +5,8 @@ prints) and the instruction stream between a kernel's label and its `.Lfunc_end`
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -108,6 +110,36 @@ def resources(build_dir: Path, arch: str) -> dict:
             r["insts"] = counts.get(name, {})
             out[name] = r
     return out
+
+
+_MODULE = re.compile(r"kf_[0-9a-f]{16}")
+_DROP = (".file", ".loc", ".ident")
+
+
+def _normalized(text: str, comment: str) -> str:
+    """Assembly with what a rename, a comment or the build directory changes removed: comments, file/line/ident
+    directives, and the module name kforge derives from the source hash."""
+    out = []
+    for line in text.splitlines():
+        line = line.split(comment, 1)[0].rstrip()
+        if not line.strip() or line.lstrip().startswith(_DROP):
+            continue
+        out.append(_MODULE.sub("kf_X", line))
+    return "\n".join(out)
+
+
+def code_sha(build_dir: Path, arch: str) -> str:
+    """Hash of the device and host assembly of a build (-save-temps), normalized: two sources with the same hash
+    compile to the same program, so a tidy-up that keeps it needs no GPU timing. Empty if the files are missing."""
+    h, n = hashlib.sha256(), 0
+    for s in sorted(Path(build_dir).glob("*.s")):
+        device = "amdgcn" in s.name
+        if not device and "x86_64" not in s.name:
+            continue
+        h.update(b"device\0" if device else b"host\0")
+        h.update(_normalized(s.read_text(errors="replace"), ";" if device else "#").encode())
+        n += 1
+    return h.hexdigest()[:16] if n == 2 else ""
 
 
 def table(res: dict) -> str:

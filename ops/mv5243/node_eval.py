@@ -33,7 +33,7 @@ CRASH = re.compile(r"memory access fault|illegal memory access|hipError|core dum
 
 def built_info(b) -> dict:
     return {"ok": b.ok, "sha": b.sha[:16], "name": b.name, "so": b.so, "log": b.log[-6000:],
-            "resources": b.resources, "globals": b.globals}
+            "resources": b.resources, "globals": b.globals, "isa_sha": getattr(b, "isa_sha", "")}
 
 
 def build(job, src: Path):

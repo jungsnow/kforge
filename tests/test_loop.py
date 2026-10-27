@@ -455,3 +455,39 @@ def test_a_near_miss_is_retired_once_a_child_of_it_is_promoted(kb):
     row = loop.run_task(Task(Beam("nm", "near_miss"), {"id": "0001", "dir": loop.ledger.rows()[0]["dir"]},
                              inc=dict(inc)))
     assert row.get("promoted") and loop.ledger.state()["expanded"]["0001"] == MAX_EXPAND
+
+
+def isa_submit(calls):
+    """fake_submit plus compile jobs that report an isa_sha from a `// isa: X` tag in each kernel."""
+    def submit(job_id, mode, cand, inc, out_dir, cases, repeats):
+        calls.append((mode, cand.name))
+        if mode == "compile":
+            tag = lambda d: (re.search(r"// isa: (\w+)", (d / "kernel.cu").read_text()) or [None, ""])[1]
+            return {"status": "ok", "build": {"cand": {"ok": True, "isa_sha": tag(cand), "resources": {}},
+                                              "inc": {"ok": True, "isa_sha": tag(inc), "resources": {}}}}
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+    return submit
+
+
+def test_tidy_with_the_same_isa_is_promoted_without_gpu_timing(kb):
+    calls = []
+    loop = make(kb, FakeAgent("// cost: 90\n// isa: A\nint  x ;\n", "// cost: 90\n// isa: A\n// why: short\nint x;\n"),
+                submit=isa_submit(calls), tidy=True)
+    loop.run(2, poll_s=0.01)
+    rows = loop.ledger.rows()
+    assert [r["kind"] for r in rows] == ["exploit", "tidy"]
+    assert rows[1]["promoted"] and rows[1].get("same_isa") and rows[1]["verdict"] == "neutral"
+    tidy_modes = [m for m, name in calls if name == rows[1]["id"]]
+    assert tidy_modes == ["compile"]                       # no explore or confirm job for the tidy
+    st = loop.ledger.state()
+    assert st["incumbent"]["id"] == rows[1]["id"] and st["incumbent"]["board"]   # the board is kept
+
+
+def test_tidy_with_a_different_isa_is_timed(kb):
+    calls = []
+    loop = make(kb, FakeAgent("// cost: 90\n// isa: A\nint  x ;\n", "// cost: 90\n// isa: B\nint x;\n"),
+                submit=isa_submit(calls), tidy=True)
+    loop.run(2, poll_s=0.01)
+    rows = loop.ledger.rows()
+    tidy_modes = [m for m, name in calls if name == rows[1]["id"]]
+    assert tidy_modes[0] == "compile" and "explore" in tidy_modes and not rows[1].get("same_isa")

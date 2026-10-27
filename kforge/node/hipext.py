@@ -31,6 +31,7 @@ class Built:
     module: object = None
     resources: dict = field(default_factory=dict)
     globals: list = field(default_factory=list)
+    isa_sha: str = ""               # normalized device + host assembly: equal means the same program
 
 
 def read_flags(src_dir: Path) -> list:
@@ -118,9 +119,10 @@ def build(src_dir: Path, binding: Path, arch: str, cache: Path, extra_flags: lis
     if not so.startswith(str(bdir.resolve())):
         return Built(False, sha, log=f"loaded {so}, expected a module under {bdir}: stale import")
     resources = isa.resources(bdir, arch)
+    isa_sha = isa.code_sha(bdir, arch)          # before trim: it reads the host assembly too
     trim(bdir, arch)
     return Built(True, sha, name=name, so=so, module=mod, resources=resources,
-                 globals=global_names(kernel.read_text()))
+                 globals=global_names(kernel.read_text()), isa_sha=isa_sha)
 
 
 def trim(bdir: Path, arch: str) -> None:

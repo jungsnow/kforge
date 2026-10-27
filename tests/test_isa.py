@@ -78,3 +78,31 @@ def test_waves_per_simd():
 def test_inst_counts():
     c = inst_counts(ASM)["merge_kernel"]
     assert (c["mfma"], c["lds_read"], c["scratch"], c["waitcnt"], c["agpr_copy"]) == (2, 1, 1, 1, 1)
+
+
+def _asm(d, device: str, host: str):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "kernel-hip-amdgcn-amd-amdhsa-gfx942.s").write_text(device)
+    (d / "kernel-host-x86_64-unknown-linux-gnu.s").write_text(host)
+    return d
+
+
+def test_code_sha_ignores_comments_paths_and_the_module_name(tmp_path):
+    from kforge.node.isa import code_sha
+    dev = ("\t.file\t\"/root/kforge-cache/aaa/src/kernel.cu\"\n"
+           "\tv_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3] ; acc\n")
+    host = "\t.ident\t\"clang 22\"\nPyInit_kf_0123456789abcdef:\n\tret  # done\n"
+    a = code_sha(_asm(tmp_path / "a", dev, host), "gfx942")
+    dev_b = dev.replace("aaa", "bbb").replace("; acc", "; renamed accumulator")
+    host_b = host.replace("0123456789abcdef", "fedcba9876543210").replace("# done", "# other comment")
+    b = code_sha(_asm(tmp_path / "b", dev_b, host_b), "gfx942")
+    c = code_sha(_asm(tmp_path / "c", dev.replace("v[6:7]", "v[8:9]"), host), "gfx942")
+    assert a and a == b and a != c
+
+
+def test_code_sha_needs_both_assembly_files(tmp_path):
+    from kforge.node.isa import code_sha
+    d = tmp_path / "only_device"
+    d.mkdir()
+    (d / "kernel-hip-amdgcn-amd-amdhsa-gfx942.s").write_text("s_endpgm\n")
+    assert code_sha(d, "gfx942") == ""

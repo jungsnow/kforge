@@ -488,6 +488,19 @@ class Loop:
             same = v.objective is not None and v.objective >= -equal_tol(op.gates, self._target_noise())
             return v.verdict in ("win", "simpler", "neutral") and same
 
+        if tidy:
+            built = self._same_program(adir, inc_dir, row["id"])
+            if built is not None:                       # the same program: nothing to time or check on the GPU
+                v = Verdict("simpler" if dlines < 0 else "neutral", 0.0, {},
+                            [f"compiles to the same device and host assembly as {inc['id']}: no GPU timing needed"])
+                row.update(explore=v.verdict, same_isa=True)
+                with self.sched:
+                    if self.ledger.state()["incumbent"]["id"] != task.parent["id"]:
+                        v = Verdict("inconclusive", 0.0, {}, ["the incumbent changed before this tidy was judged"])
+                    else:
+                        self._promote(row, adir, built, tidy)
+                return self._finish(row, v, bury=False)
+
         res = self.evaluate("explore", adir, inc_dir, row["id"], op.gates.repeats, board=inc.get("board"))
         row["infra"] = res.get("status") in ("error", "gpu_busy", "contaminated")
         v = decide(res, op.gates, st["noise"], bar_lines)
@@ -513,6 +526,19 @@ class Loop:
                         self._promote(row, adir, raw, tidy)
             v = scrub(v, hidden_alias(raw))
         return self._finish(row, v)
+
+    def _same_program(self, adir: Path, inc_dir: Path, tag: str) -> dict | None:
+        """A compile job (no GPU) for a tidy: its result when the candidate and the incumbent both build to the same
+        normalized device and host assembly (isa_sha), else None (time it as usual)."""
+        out = adir / "eval" / f"compile-{tag}-isa"
+        job_id = f"{self.dir.name}-{tag}-compile-isa-{datetime.now().strftime('%H%M%S')}"
+        res = self.submit(job_id, "compile", adir, inc_dir, out, list(self.op.target_cases), 1)
+        b = res.get("build", {})
+        cand, inc = (b.get("cand") or {}).get("isa_sha"), (b.get("inc") or {}).get("isa_sha")
+        if res.get("status") == "ok" and cand and cand == inc:
+            self.log(f"{tag}: same ISA as the incumbent ({cand}); skipping GPU timing")
+            return res
+        return None
 
     def _target_noise(self) -> float:
         noise, board_ = self.ledger.state()["noise"], self.ledger.state()["incumbent"].get("board", [])
