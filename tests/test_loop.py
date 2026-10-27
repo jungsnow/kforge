@@ -144,6 +144,9 @@ def test_tidy_follows_a_promotion(kb):
     assert st["promotions"] == 1 and ck.name == "01-idea-1"
     assert "why: keep it short" in (ck / "kernel.cu").read_text()
     assert (ck / "kernel.raw.cu").read_text() == "// cost: 90\nint  x ;\n"
+    notes = (ck / "NOTES.md").read_text()                # the win's notes stay; the tidy's follow them
+    assert notes.index(f"# {rows[0]['id']}:") < notes.index(f"# {rows[1]['id']}:")
+    assert (ck / "result.raw.json").exists()             # the win's timed result, kept beside the tidy's
 
 
 def test_one_loop_per_run(kb):

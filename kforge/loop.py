@@ -599,11 +599,13 @@ class Loop:
         old = st["incumbent"]
         prow = next((r for r in self.ledger.rows() if r["id"] == row.get("parent")), {})
         tidy = tidy and self.path(old["dir"]).is_relative_to(self.dir)   # never rewrite an op's checkpoint
+        before = ""
         if tidy:                                           # same checkpoint, readable code; keep the raw version
             cdir = self.path(old["dir"])
-            for f in op.editable:
+            for f in [*op.editable, "result.json"]:
                 if (cdir / f).exists():
                     shutil.copyfile(cdir / f, cdir / f"{Path(f).stem}.raw{Path(f).suffix}")
+            before = (cdir / "NOTES.md").read_text() + "\n" if (cdir / "NOTES.md").exists() else ""
         else:
             cdir = self.dir / "checkpoints" / f"{st['promotions'] + 1:02d}-{slug(row.get('idea', ''))}"
             cdir.mkdir(parents=True)
@@ -613,7 +615,7 @@ class Loop:
         shutil.copyfile(adir / "diff.patch", cdir / ("tidy.patch" if tidy else "diff.patch"))
         if not row.get("same_isa"):                        # a same-program tidy keeps the timed result it replaces
             (cdir / "result.json").write_text(json.dumps(res, indent=1))
-        (cdir / "NOTES.md").write_text(self._notes(row, res, old, tidy))
+        (cdir / "NOTES.md").write_text(before + self._notes(row, res, old, tidy))   # a tidy adds to the win's notes
         row["promoted"] = True
         row["checkpoint"] = cdir.name
 
