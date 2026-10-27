@@ -120,3 +120,12 @@ def test_one_run_in_five_may_disagree():
     assert decide(res({"A": (True, two_against, 10.0)}), G).verdict == "near_miss"
     small = [(100 / 1.004, 100.0)] * 4 + [(100 / 0.999, 100.0)]
     assert decide(res({"A": (True, small, 10.0)}), G).verdict == "near_miss"
+
+
+def test_a_quiet_case_tolerates_regressions_up_to_the_target_noise():
+    # A/A offsets of the target-noise size land on one case per job, whatever that case's own calibrated noise.
+    cases = {"A": (True, gain(0.05), 10.0), "B": (True, gain(0.05), 10.0), "H": (False, gain(-0.015), 10.0)}
+    noise = {"A": 0.02, "B": 0.02, "H": 0.005}
+    assert decide(res(cases), G, noise=noise).verdict == "win"
+    cases["H"] = (False, gain(-0.03), 10.0)
+    assert decide(res(cases), G, noise=noise).verdict == "near_miss"

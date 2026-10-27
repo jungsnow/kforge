@@ -122,7 +122,9 @@ def decide(result: dict, gates: Gates, noise: dict | None = None, dlines: int = 
     # Runs that saw no gain: all of 3 or 4 runs must gain, all but one of 5 to 9. The median already carries the bar;
     # demanding every run would make more runs stricter on a real gain, not more certain.
     agree = sum(r <= 1 for r in runs) <= n // 5
-    regressed = [c for c, s in per_case.items() if s < 1 - max(gates.max_regress, noise.get(c, 0.0))]
+    # A case's own calibrated noise can be lucky: A/A offsets the size of the target noise last a whole job and land
+    # on one case at a time, so no case is held to less than that.
+    regressed = [c for c, s in per_case.items() if s < 1 - max(gates.max_regress, noise.get(c, 0.0), target_noise)]
     gained = [c for c in targets if per_case.get(c, 0) - 1 >= gates.min_gain]
     if regressed:
         v.reasons = [f"regressed: {', '.join(f'{c} {per_case[c] - 1:+.1%}' for c in regressed)}"]

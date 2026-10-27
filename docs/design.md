@@ -156,7 +156,8 @@ Any of these makes kforge a failure, even if it runs:
 ## Decision rule
 
 - **Objective:** the geometric-mean speedup over the incumbent across the target cases.
-- **No regression:** no case, target or hidden, may slow down by more than max(`max_regress`, that case's noise).
+- **No regression:** no case, target or hidden, may slow down by more than max(`max_regress`, that case's noise,
+  the target noise). A/A offsets the size of the target noise last a job and land on one case at a time.
 - **Numerics:** the candidate's worst head cos diff must stay within the op's bound.
 - **Win:** objective ≥ the bar, the runs agree, no regression, and the numerics hold.
 - **Simplicity:**
