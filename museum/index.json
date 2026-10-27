@@ -367,7 +367,7 @@
  },
  {
   "slug": "moreh-sparse-mla-prefill",
-  "title": "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 02",
+  "title": "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 03",
   "arch": [
    "gfx942"
   ],
@@ -389,7 +389,6 @@
    "register-ring-prefetch",
    "lds-double-buffer",
    "lds-swizzle",
-   "transpose-in-lds",
    "sched-barrier",
    "lazy-rescale",
    "bf16-exact-softmax",
@@ -398,9 +397,12 @@
    "gather",
    "k-equals-v",
    "xcd-load-balance",
-   "sorted-gather"
+   "sorted-gather",
+   "pv-dim-split",
+   "lane-chunk-permutation",
+   "longest-first"
   ],
-  "numbers": "checkpoint 02: 9.73 ms (P8K_s20) / 11.29 ms (P100k_s20) per 16384-token chunk on mi300-9 GPU 6 (11.62 ms at 100K on GPU 5), 4.4-4.9x production Triton, 79.9 % of measured HBM on useful bytes at P100k_s20; checkpoint 00 was 13.6 / 15.1 ms (2026-10-26)",
+  "numbers": "checkpoint 03: 10.80 ms (P100k_s20, 83.6 % of measured HBM on useful bytes), 9.21 ms (P8K_s20), geomean 10.14 ms over the ten MV-5181 trace steps on mi300-9 GPU 6, 4.75-5.09x production Triton on every case; checkpoint 02 was 10.67 ms, checkpoint 01 12.24 ms, checkpoint 00 13.6 / 15.1 ms (2026-10-26/27)",
   "repo": "kforge (local, not pushed); checkpoint 00 was moreh-dev/vllm-moreh branch dungthai/mv5243-sparse-mla-hip-prefill",
   "commit": "c867bc7"
  },

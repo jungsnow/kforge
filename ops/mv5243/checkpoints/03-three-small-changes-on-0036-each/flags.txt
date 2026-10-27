@@ -1,0 +1,1 @@
+-mllvm -amdgpu-mfma-vgpr-form=1

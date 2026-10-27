@@ -1,16 +1,16 @@
 +++
-title = "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 02"
+title = "Moreh GLM-5.3-Flash sparse MLA prefill (HIP, gfx942), MV-5243 checkpoint 03"
 slug = "moreh-sparse-mla-prefill"
 repo = "kforge (local, not pushed); checkpoint 00 was moreh-dev/vllm-moreh branch dungthai/mv5243-sparse-mla-hip-prefill"
 commit = "c867bc7"
-paths = ["ops/mv5243/checkpoints/02-keep-0017-sorted-gathers-one-ds/kernel.cu", "ops/mv5243/checkpoints/00-e04f7d91/kernel.cu"]
+paths = ["ops/mv5243/checkpoints/03-three-small-changes-on-0036-each/kernel.cu", "ops/mv5243/checkpoints/02-keep-0017-sorted-gathers-one-ds/kernel.cu", "ops/mv5243/checkpoints/00-e04f7d91/kernel.cu"]
 license = "MIT"
 arch = ["gfx942"]
 lang = "hip"
 ops = ["sparse-mla", "prefill", "attention"]
 bottleneck = ["memory", "power", "lds-bandwidth"]
-techniques = ["kv-reuse-across-heads", "head-packing", "xcd-remap", "register-ring-prefetch", "lds-double-buffer", "lds-swizzle", "transpose-in-lds", "sched-barrier", "lazy-rescale", "bf16-exact-softmax", "mfma-16x16x16", "mfma-vgpr-form", "gather", "k-equals-v", "xcd-load-balance", "sorted-gather"]
-numbers = "checkpoint 02: 9.73 ms (P8K_s20) / 11.29 ms (P100k_s20) per 16384-token chunk on mi300-9 GPU 6 (11.62 ms at 100K on GPU 5), 4.4-4.9x production Triton, 79.9 % of measured HBM on useful bytes at P100k_s20; checkpoint 00 was 13.6 / 15.1 ms (2026-10-26)"
+techniques = ["kv-reuse-across-heads", "head-packing", "xcd-remap", "register-ring-prefetch", "lds-double-buffer", "lds-swizzle", "sched-barrier", "lazy-rescale", "bf16-exact-softmax", "mfma-16x16x16", "mfma-vgpr-form", "gather", "k-equals-v", "xcd-load-balance", "sorted-gather", "pv-dim-split", "lane-chunk-permutation", "longest-first"]
+numbers = "checkpoint 03: 10.80 ms (P100k_s20, 83.6 % of measured HBM on useful bytes), 9.21 ms (P8K_s20), geomean 10.14 ms over the ten MV-5181 trace steps on mi300-9 GPU 6, 4.75-5.09x production Triton on every case; checkpoint 02 was 10.67 ms, checkpoint 01 12.24 ms, checkpoint 00 13.6 / 15.1 ms (2026-10-26/27)"
 curated = "2026-10-26, kforge (from the MV-5243 / MV-5244 sessions)"
 +++
 
@@ -19,10 +19,59 @@ curated = "2026-10-26, kforge (from the MV-5243 / MV-5244 sessions)"
 ## What it is
 The MV-5243 prefill kernel for GLM-5.3-Flash DSA attention. Each of the 16384 query rows of a chunk attends to its
 own top-2048 keys, gathered from a bf16 latent pool. The latent is 512 wide, K = V, and there are 64 heads. It is
-kforge's starting checkpoint for MV-5243 (`ops/mv5243/checkpoints/00-e04f7d91`). It reuses the MV-5244 decode
-kernel's tile loop with a prefill schedule: one workgroup per row, no split-K.
+kforge's starting checkpoint for MV-5243 (`ops/mv5243/checkpoints/00-e04f7d91`). Up to checkpoint 02 it reused the
+MV-5244 decode kernel's tile loop with a prefill schedule (one workgroup per row, no split-K); checkpoint 03 splits PV
+by dims so V^T never crosses LDS (the first technique below).
 
 ## Techniques
+### PV split by dims: V^T never crosses LDS (checkpoint 03)
+- **Situation:** With each wave owning 16 heads x all 512 dims of O, every wave needs every key's V^T: per 16-key
+  tile and CU the kernel wrote 32 KB to LDS (K plus a v_perm-built V^T copy) and read 128 KB, half of it V^T. The
+  card runs this kernel at its 750 W cap, so LDS bytes are energy and energy is time.
+- **Action:** QK and the softmax stay 16 heads per wave on a K tile in LDS. PV is split by output dims: each wave
+  owns O^T for all 64 heads x 128 dims, gathers only its 256-B slice of every key (lane (g, c), load k: key 4g + k),
+  and builds the PV A operands with the same v_perm it used to store V^T, straight from its own registers. The PV B
+  operand of head block hb is wave hb's P^T exactly as it leaves the softmax, so P^T (8 B per lane) and the head's
+  rescale factor cross LDS as one 16-B record per lane, double-buffered by tile parity. The tile's single barrier
+  moves to between the softmax and PV; it still orders the next tile's K store before its reads.
+- **Where:** checkpoint 03 `kernel.cu`, `build_vt`, `compute_tile` (exchange, PV) and the epilogue.
+- **Evidence:** run mv5243-a attempt 0034, +2.5 % geomean over all ten cases (0.93x before the store fix below,
+  parity after it, +2.2 % with the own-block MFMAs, +1.8 % more once the softmax trims landed on top). LDS reads per
+  unrolled body 130 -> ~90, writes 42 -> 27, LDS 64 -> 45 KB, 0 AGPR copies; GFX clock +4.5 % at the same 750 W.
+- **Pitfalls:** Ablations on checkpoint 03 put the exchange's LDS ops at 2 % (P100k) / 5 % (P8K) of the time, mostly
+  their exposed latency. Software-pipelining the other blocks' PV under the next softmax needs a second operand set
+  and lost to AGPR copies (0.99x, 153 copies). The decode sibling ported it as its v8 (+3.8 % at the 8K trace).
+
+### A lane chunk permutation keeps the output stores coalesced
+- **Situation:** In the dim split, an MFMA output row is a dim of the wave's slice. With the natural chunk order,
+  each epilogue store instruction wrote 64 scattered 16-B pieces (the 4 lanes of a head 64 B apart).
+- **Action:** Lane c gathers 16-B chunk x(c) = 4 (c & 3) + ((c >> 2) ^ (c & 2)) of the slice instead of chunk c. Row
+  i of PV MFMA d is then dim 128 w + 8 x(i) + d, the 4 lanes of a head write 64 contiguous bytes, and each 8 lanes of
+  a K store still cover all 32 LDS banks.
+- **Where:** checkpoint 03 `kernel.cu`, `chunk` (gather offset), `k_store_off`, the epilogue store offsets.
+- **Evidence:** without it, +50 M L2 requests per call (TCC_REQ 298 -> 348 M) and +41 M fabric reads for partial
+  lines at P100k: 0.93x. With it, TCC_REQ back to 298 M and parity.
+- **Pitfalls:** Count L2 requests (rocprofv3 TCC_REQ) whenever a gather, store or output layout changes.
+
+### The own head block's PV MFMAs around the exchange barrier
+- **Situation:** The exchange puts an LDS write, a barrier and three LDS reads between the softmax and PV.
+- **Action:** Number each wave's accumulator blocks from its own head block (block 0), whose P^T it holds in
+  registers: 4 of its 8 PV MFMAs run before the barrier (covering the write and the wait), 4 after it (covering the
+  reads); then the other blocks' 24 MFMAs.
+- **Where:** checkpoint 03 `kernel.cu`, `compute_tile` around `__syncthreads()`; the epilogue maps block k to head
+  block (w + k) & 3.
+- **Evidence:** +2.2 % over the plain exchange (dev, GPU 5); splits 2/6, 6/2 and 8/0 measured 0.97-0.998x.
+- **Pitfalls:** `sched_barrier(0)` alone does not pin MFMA intrinsics around a barrier; check the ISA order.
+
+### Longest rows first on each XCD
+- **Situation:** In a P8K chunk the requests' first 2048 positions are short rows. In the forward order the long
+  rows ran last, staggered, and the kernel ended on a ragged row of idle CUs; rows also refilled out of phase.
+- **Action:** Each XCD takes its slots last first: `xcd_slot = ((T - xcd + 7) >> 3) - 1 - (blockIdx.x >> 3)`.
+- **Where:** checkpoint 03 `kernel.cu`, the row-to-workgroup map (`xcd_slot`).
+- **Evidence:** +2.0-2.2 % at P8K_s20 (3 runs), 0 at P100k_s20 (full rows only); P8K L2 misses -48 % (hit rate
+  74.9 % -> 87.0 %): the 8K rows now run in lockstep.
+- **Pitfalls:** It assumes the hardware dispatches workgroups in blockIdx order, round robin over the XCDs.
+
 ### All 64 heads in one workgroup, each KV row gathered once
 - **Situation:** Many heads share one gathered latent row (MQA-like). Production's Triton kernel launches 4
   head-block programs per row, and each one re-gathers the same 2048 rows.
@@ -84,7 +133,7 @@ kernel's tile loop with a prefill schedule: one workgroup per row, no split-K.
   early, refill out of phase, and the shared window disappears; a cross-wave radix sort with barriers cost ~2 % at
   8K, which the per-wave version avoids.
 
-### Two LDS copies per tile: XOR-swizzled K and a v_perm-built V^T
+### Two LDS copies per tile: XOR-swizzled K and a v_perm-built V^T (checkpoints 00-02; 03 drops the V^T copy)
 - **Situation:** K = V, but QK reads rows while PV reads columns.
 - **Action:** Store K row-major with 16-B chunks XOR-swizzled by row. Store V^T as 4-key quads built with v_perm,
   using a pair permutation that keeps both the stores and the 8-B reads conflict-free. Every LDS access is a hoisted
@@ -162,6 +211,13 @@ Result: 11.76 / 13.06 ms (8K / 100K), 69.1 % of measured HBM at 100K. The ISA (o
   energy per call. A software-pipelined loop that cut cycles per tile 11 % in a thread trace ran 2.5 % faster.
   Marginal costs measured by doubling a piece: K-row stores ~3 %, V^T stores ~6 % at 100K.
 
+## Since checkpoint 02 (checkpoint 03, run mv5243-a, 2026-10-27)
+- One S MFMA accumulation chain (+0.8 %); keys masked only in a row's last tile with the softmax scale in the exp fma
+  (+0.7 %; +1.8 % once the PV dim split put the softmax on the exposed path to the exchange).
+- The PV dim split, the chunk permutation, the own-block MFMAs and longest-first rows above (+2.5 %, +1.1 %).
+- Geomean 10.67 -> 10.14 ms; P100k_s20 83.6 % of measured HBM. Open: P100k_s23 runs at a 16 % L2 hit rate against an
+  estimated ~32 % ceiling (38 rows per XCD over a ~93K-row pool); 32 buckets cut its misses only 4 % and lost time.
+
 ## Transfer to CDNA3 / CDNA4
 - **gfx942:** This is the baseline. The limits are 64 KB of LDS (two copies × two buffers), one workgroup per CU,
   and the 750 W cap.
@@ -172,26 +228,21 @@ Result: 11.76 / 13.06 ms (8K / 100K), 69.1 % of measured HBM at 100K. The ISA (o
 - **Ops:** kforge `mv5243` (prefill) and the MV-5244 decode sibling (museum/moreh-sparse-mla-decode).
 
 ## Excerpt
-MIT, `sparse_mla_prefill.cu:192-215` (lazy rescale, bf16-consistent l, store under PV):
+MIT, checkpoint 03 `kernel.cu`, `compute_tile` (the P^T exchange of the PV dim split):
 
 ```cpp
-    if (__builtin_amdgcn_ballot_w64(mx > m_run + 8.f)) {
-      mx = fmaxf(mx, __shfl_xor(mx, 16));
-      mx = fmaxf(mx, __shfl_xor(mx, 32));
-      const float m_new = fmaxf(m_run, mx);
-      const float alpha = __builtin_amdgcn_exp2f(m_run - m_new);
-      l_run *= alpha;
-      m_run = m_new;
-#pragma unroll
-      for (int i = 0; i < 32; ++i) o[i] *= alpha;
+    u32x4* x_lds = reinterpret_cast<u32x4*>(lds + kPOff + (tile & 1) * (kWaves * 64 * 16));
+    x_lds[64 * wave + lane] = u32x4{prob_bf16.x, prob_bf16.y, __float_as_uint(alpha), 0u};
+    // The own head block needs nothing from the other waves: half of its PV MFMAs cover the LDS write and the
+    // barrier, the other half the reads of the other blocks' P^T and rescale factors.
+    for (int d = 0; d < 4; ++d) o[d] = mfma16(vt[d], prob_bf16, o[d]);
+    __syncthreads();
+    for (int k = 1; k < 4; ++k) {
+      const int head_block = (wave + k) & 3;
+      const u32x4 x = x_lds[64 * head_block + lane];
+      p_other[k] = u32x2{x.x, x.y};
+      alpha_other[k] = __uint_as_float(x.z);
     }
-    float pr[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) pr[j] = bf16_round(__builtin_amdgcn_exp2f(v[j] - m_run));
-    l_run += (pr[0] + pr[1]) + (pr[2] + pr[3]);
-    const u32x2 pb = {pack_bf16x2(pr[0], pr[1]), pack_bf16x2(pr[2], pr[3])};
-    before_pv();  // the next tile's LDS store, issued so its writes run under the PV MFMAs
-    __builtin_amdgcn_sched_barrier(0);
-#pragma unroll
-    for (int dt = 0; dt < 32; ++dt) o[dt] = mfma16(vf[dt], pb, o[dt]);
+    for (int d = 4; d < 8; ++d) o[d] = mfma16(vt[d], prob_bf16, o[d]);
+    // ... rescale the other blocks if any alpha != 1, then for each operand d its 3 MFMAs (o[8 k + d])
 ```
