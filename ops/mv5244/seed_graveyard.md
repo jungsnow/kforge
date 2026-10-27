@@ -1,0 +1,4 @@
+- [d-fused-merge] (redesign) Merge the split partials inside the main kernel instead of a separate merge kernel — regress: VGPR spills, main kernel 150 -> 215 us (MV-5244 v10, mi300-9, 2026-10-26)
+- [d-bf16-partials] (precision) bf16 split partials instead of fp32 — rejected: -3.5 % time at the trace configs but +50 % mean error (3.0e-6 vs 2.0e-6) (MV-5244 v10, 2026-10-26)
+- [d-stream-k] (schedule) Stream-K over all 304 CUs — regress: slower than ~258 busy CUs at the 750 W cap; row-straddling slices pay a cold start each (MV-5244, 2026-10-26)
+- [d-l-fp32] (numerics) l summed from fp32 p while PV uses bf16 p — rejected: twice production's worst-head error; sum the bf16-rounded p (MV-5244 v9 -> v10)

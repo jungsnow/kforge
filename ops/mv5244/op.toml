@@ -1,0 +1,35 @@
+# MV-5244: GLM-5.3-Flash sparse MLA decode in HIP for MI300X. Due 2026-10-29.
+# Starting point: the integrated v10.5 kernel (8K trace ~151 us = 4.8x prod, 48 % of HBM; 100K ~154 us, 40 %).
+name = "mv5244"
+title = "GLM-5.3-Flash sparse MLA decode (HIP, gfx942)"
+ticket = "MV-5244"
+arch = "gfx942"
+lang = "hip"
+editable = ["kernel.cu", "flags.txt"]
+tags = ["gfx942", "hip", "attention", "sparse-mla", "decode", "gather", "memory", "split-k", "split-softmax",
+        "kv-reuse-across-heads", "lds-double-buffer", "register-ring-prefetch", "lazy-rescale", "mfma-16x16x16",
+        "mfma-vgpr-form", "power"]
+start = "checkpoints/01-v10.5"
+# MV-5181 decode trace configs, rank 0's recorded window: 8K = 192 graph rows (129 real), 100K = 128 (112 real).
+target_cases = ["D8K_B192r129_tr", "D100k_B128r112_tr"]
+
+[gates]
+min_gain = 0.01       # decode calls are ~150 us: start at 1 % until the noise calibration says otherwise
+max_regress = 0.01
+max_head_cos_diff = 1e-5      # production reaches ~1.8e-6
+
+[node]
+isls = [8192, 100000]
+prod = "vllm_ragged_kernel"
+measured_hbm_tbps = 4.06      # tw031, MV-5181 measured_peaks.json
+measured_bf16_tflops = 614.0
+spec_bf16_tflops = 1307.4
+harness_timeout_s = 2700
+bench_cases = "D8K_B192r129_tr,D100k_B128r112_tr"
+
+# Hidden from agents: run before promotion only. The graph-size sweep catches small-B (latency) regressions.
+[confirm]
+hidden_isls = [8192, 100000]
+sweep_args = ["-b", "1", "16", "256", "--kv-pool-blocks", "900", "--rotate", "16"]
+check_seeds = [1, 2]
+check_q_scales = [4.0]

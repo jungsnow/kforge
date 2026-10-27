@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import evaluate, harvest, inbox, knowledge, museum, profile, publish, report, selftest, side
-from .config import Beam, RunCfg, load_hosts, load_op, load_run
+from .config import Beam, RunCfg, _beam, load_hosts, load_op, load_run
 from .loop import Loop, _alive, init_run
 from .node import isa
 from .prompt import render_board
@@ -37,8 +37,7 @@ def op_beams(op: str) -> list:
     if not path.exists():
         return DEFAULT_BEAMS
     with open(path, "rb") as f:
-        return [Beam(b["name"], b["kind"], b.get("weight", 1), b.get("brief", ""), tuple(b.get("tags", ())))
-                for b in tomllib.load(f)["beams"]]
+        return [_beam(b, path) for b in tomllib.load(f)["beams"]]
 
 
 # -- runs

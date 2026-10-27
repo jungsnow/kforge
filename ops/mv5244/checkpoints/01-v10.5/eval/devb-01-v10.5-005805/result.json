@@ -1,0 +1,265 @@
+{
+ "job": "devb-01-v10.5-005805",
+ "mode": "bench",
+ "evaluator_sha": "1d627c00a5d0f788",
+ "harness_sha": "d86bb5442a8127e6",
+ "status": "ok",
+ "started": "2026-10-27T17:58:12",
+ "gpu": {
+  "before": {
+   "busy": 0.0,
+   "vram": 0.5833439504468646,
+   "free_gb": 79.99145126342773,
+   "source": "sysfs /sys/class/drm/card41/device"
+  },
+  "limits": {
+   "max_vram": 0.95,
+   "max_busy": 0.05,
+   "min_free_gb": 40.0
+  },
+  "after": {
+   "busy": 0.01,
+   "vram": 0.5833439504468646,
+   "free_gb": 79.99145126342773,
+   "source": "sysfs /sys/class/drm/card41/device"
+  }
+ },
+ "build": {
+  "cand": {
+   "ok": true,
+   "sha": "4b1c1618a10d8545",
+   "name": "kf_4b1c1618a10d8545",
+   "so": "/root/kforge-cache-v030/4b1c1618a10d8545c8f9c830/kf_4b1c1618a10d8545.so",
+   "log": "",
+   "resources": {
+    "_ZN12_GLOBAL__N_117smla_merge_kernelEPKfS1_PKiS3_Pti": {
+     "vgpr": 65,
+     "agpr": 0,
+     "sgpr": 22,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 0,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 7,
+     "insts": {
+      "mfma": 0,
+      "lds_read": 0,
+      "lds_write": 0,
+      "global_load": 64,
+      "global_store": 1,
+      "scratch": 0,
+      "waitcnt": 114,
+      "barrier": 0,
+      "agpr_copy": 0
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi3ELi8EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 328,
+     "agpr": 72,
+     "sgpr": 75,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 384,
+      "lds_read": 268,
+      "lds_write": 58,
+      "global_load": 65,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 332,
+      "barrier": 11,
+      "agpr_copy": 14
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi2ELi0EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 372,
+     "agpr": 116,
+     "sgpr": 73,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 256,
+      "lds_read": 196,
+      "lds_write": 42,
+      "global_load": 53,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 153,
+      "barrier": 9,
+      "agpr_copy": 109
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi2ELi8EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 312,
+     "agpr": 56,
+     "sgpr": 73,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 256,
+      "lds_read": 180,
+      "lds_write": 42,
+      "global_load": 53,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 230,
+      "barrier": 9,
+      "agpr_copy": 14
+     }
+    }
+   },
+   "globals": [
+    "smla_decode_kernel",
+    "smla_merge_kernel"
+   ],
+   "isa_sha": ""
+  },
+  "inc": {
+   "ok": true,
+   "sha": "4b1c1618a10d8545",
+   "name": "kf_4b1c1618a10d8545",
+   "so": "/root/kforge-cache-v030/4b1c1618a10d8545c8f9c830/kf_4b1c1618a10d8545.so",
+   "log": "",
+   "resources": {
+    "_ZN12_GLOBAL__N_117smla_merge_kernelEPKfS1_PKiS3_Pti": {
+     "vgpr": 65,
+     "agpr": 0,
+     "sgpr": 22,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 0,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 7,
+     "insts": {
+      "mfma": 0,
+      "lds_read": 0,
+      "lds_write": 0,
+      "global_load": 64,
+      "global_store": 1,
+      "scratch": 0,
+      "waitcnt": 114,
+      "barrier": 0,
+      "agpr_copy": 0
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi3ELi8EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 328,
+     "agpr": 72,
+     "sgpr": 75,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 384,
+      "lds_read": 268,
+      "lds_write": 58,
+      "global_load": 65,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 332,
+      "barrier": 11,
+      "agpr_copy": 14
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi2ELi0EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 372,
+     "agpr": 116,
+     "sgpr": 73,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 256,
+      "lds_read": 196,
+      "lds_write": 42,
+      "global_load": 53,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 153,
+      "barrier": 9,
+      "agpr_copy": 109
+     }
+    },
+    "_ZN12_GLOBAL__N_118smla_decode_kernelILi2ELi8EEEvPKtS2_jPKiS4_PtPfS6_Piif": {
+     "vgpr": 312,
+     "agpr": 56,
+     "sgpr": 73,
+     "vgpr_spill": 0,
+     "sgpr_spill": 0,
+     "lds": 65536,
+     "scratch": 0,
+     "threads": 256,
+     "waves_per_simd": 1,
+     "insts": {
+      "mfma": 256,
+      "lds_read": 180,
+      "lds_write": 42,
+      "global_load": 53,
+      "global_store": 67,
+      "scratch": 0,
+      "waitcnt": 230,
+      "barrier": 9,
+      "agpr_copy": 14
+     }
+    }
+   },
+   "globals": [
+    "smla_decode_kernel",
+    "smla_merge_kernel"
+   ],
+   "isa_sha": ""
+  }
+ },
+ "checks": [],
+ "timings": {
+  "D100k_B128r112_tr": {
+   "target": true,
+   "hidden": false,
+   "floor_us": 22.995847538626283,
+   "sol_us": 62.210774384236466,
+   "runs": [
+    {
+     "cand_us": 152.18706060606064,
+     "inc_us": 152.91583838383838
+    }
+   ]
+  },
+  "D8K_B192r129_tr": {
+   "target": true,
+   "hidden": false,
+   "floor_us": 26.486288682882055,
+   "sol_us": 73.09241379310346,
+   "runs": [
+    {
+     "cand_us": 154.02537373737368,
+     "inc_us": 156.56493939393943
+    }
+   ]
+  }
+ },
+ "identity": {
+  "ok": true,
+  "detail": ""
+ },
+ "finished": "2026-10-27T17:58:46"
+}
