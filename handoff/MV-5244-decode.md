@@ -194,3 +194,8 @@ museum card `museum/moreh-sparse-mla-decode`.
   - Seen in your first A/A: all 5 `D100k_B1` ratios are below 1 (the candidate copy ~2 % slower). That points to a
     position or identity bias at B1, not random noise. Its regress tolerance is its noise (4.4 %), so it does not fire
     falsely. Suspect it first if confirm reports a ~2 % B1 regression.
+- 2026-10-28 02:03: move target is now **486205f** (same evaluator hash as 16837b0 and f82f8d9).
+  - 52f47f8: the runs must agree on direction: all of 3 or 4 runs, all but one of 5 to 9.
+  - 486205f: `ops/mv5244` runs 5 explore and 7 confirm timings (~70 s more per attempt). Simulated on your first A/A
+    noise, a real +2 % gain promotes 61 % of the time (27 % at f82f8d9's 3 / 5), +2.5 % 90 %, +1.5 % 21 %; a zero
+    gain stays under 1e-5. Bars at 5 / 7 on that calibration: explore 1.65 %, confirm 1.41 %.
