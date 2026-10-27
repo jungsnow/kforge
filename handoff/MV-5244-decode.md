@@ -211,3 +211,6 @@ museum card `museum/moreh-sparse-mla-decode`.
     0004's notes in your checkpoint 01 from the ledger. Same evaluator hash: move at your next convenient restart.
   - `kforge publish` / `kforge repro` now handle decode ops (a2aff8e): `ops/mv5244/run_optest.py` reproduces a
     checkpoint without kforge, and repro uses the op's 7 confirm runs.
+- 2026-10-28 05:39: checkpoint 03 repro against 02 on mi300-9 GPU 5 (eda5e5c): D100k trace 1.063x, D8K trace
+  1.075x, B16 1.09x, B1 1.02x, B256 1.00x; 14/14 checks; 3.91x / 5.23x prod. PRIORS: two memory power states at
+  the cap (MEM / FCLK 900 / 1300 vs 1300 / 1800) can flip a warm-loop A/B; record MEM and FCLK with `power` runs.
