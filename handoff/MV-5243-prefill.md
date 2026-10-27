@@ -101,7 +101,8 @@ Your goals, in order:
 **The kforge loop (run from `~/work/kforge-run-mv5243`):**
 - Status: `uv run kforge status mv5243-a`. The log is `runs/mv5243-a/loop.log`.
 - The run is currently STOPPED, because Dung released the GPUs on 10-27. Restart it with
-  `~/work/kforge/tools/restart-run.sh ~/work/kforge-run-mv5243 mv5243-a`, which also handles the STOP flag.
+  `~/work/kforge/tools/restart-run.sh ~/work/kforge-run-mv5243 mv5243-a [kforge commit]`, which also handles the
+  STOP flag.
 - Steering:
   - Edit beams in `runs/mv5243-a/run.toml`. It is re-read live; weight 0 retires a beam; a structural beam keeps
     slower stepping stones.
@@ -132,7 +133,7 @@ Your goals, in order:
 
 **Publish:** `cd ~/work/kforge && uv run kforge publish ~/work/kforge-run-mv5243/runs/mv5243-a <checkpoint dir name>`.
 Then run `uv run kforge repro --host mi300-9-g5 --against ops/mv5243/checkpoints/<previous> ops/mv5243/checkpoints/<new>`
-on GPU 5. Published so far: 00, 01, 02. Run checkpoint 08 is not published yet.
+on GPU 5. Published so far: 00-03 (03 is run checkpoint 08; its repro against 02 is in the checkpoint dir).
 
 ## 5. What is known
 **The kernel now (checkpoint 08):**
@@ -222,10 +223,11 @@ on GPU 5. Published so far: 00, 01, 02. Run checkpoint 08 is not published yet.
    - Bundle measured micro-gains into one try.
    - Run `kforge advise` when there have been more than 10 attempts since the last promotion.
 6. **Deliverables.**
-   - Publish run checkpoint 08 as `ops/mv5243/checkpoints/03-...` and run its repro against 02.
+   - Publish each new run checkpoint as `ops/mv5243/checkpoints/NN-...` and run its repro against the one before.
+     Run checkpoint 08 is published as 03, with its repro.
    - Send the maintainer the facts for the museum card.
-   - When the kernel stops changing for a while, ask Dung whether to update the vllm-moreh integration (d7 integrated
-     checkpoint 02 as commit 018bb927 on branch `dungthai/mv5243-sparse-mla-hip-prefill`) and when to run E2E.
+   - When the kernel stops changing for a while, ask Dung whether to update the vllm-moreh integration and when to
+     run E2E. d7 integrated run checkpoint 08 as local commit 65d16e00 and runs its E2E A/B on mi300-7.
 
 ## 7. Coordination and reporting
 **The kforge maintainer** is session `minhdung-4f [d0554f]`. Address it exactly so: two sessions are named
@@ -248,18 +250,18 @@ its own.
   - a go/no-go question.
 
 ## Changelog (the maintainer appends; re-read when it changes)
-- 2026-10-28 00:00: brief created. New: `kforge dev` (the dev loop), `tools/profile/` (counters, power, trace
+- 2026-10-27 23:58: brief created. New: `kforge dev` (the dev loop), `tools/profile/` (counters, power, trace
   helpers), `tools/restart-run.sh`, and kforge commands now accept a run path. Coming from the maintainer:
   - profiling tools for loop agents (`bin/counters`, `bin/power`, `bin/trace`);
   - automatic stacking of independent near misses;
   - tidy attempts with an identical ISA skip GPU timing;
   - planned structural lineages written by the advisor.
-- 2026-10-28 00:45: profilers in `kforge dev`: `counters` (L2), `power` (watts, clock, time per call), `trace`
+- 2026-10-28 00:34: profilers in `kforge dev`: `counters` (L2), `power` (watts, clock, time per call), `trace`
   (thread-trace summary per tile), candidate vs base, with `--cases P100k_s23,...` and `--seconds N`. The loop's
   agents get the same as `./counters`, `./power`, `./trace` after the run moves to the new kforge commit (the
   maintainer will tell you; it needs one `kforge noise` recalibration on GPU 6). d7 integrated run checkpoint 08 on
   its branch and runs the MV-5243 E2E on mi300-7 with Dung's approval.
-- 2026-10-28 01:50: new loop features (kforge commits cfaaa12, 7f3dbd0):
+- 2026-10-28 01:04: new loop features (kforge commits cfaaa12, 7f3dbd0):
   - A tidy that compiles to the same program skips GPU timing.
   - `kind = "stack"` beams combine near misses that add up past the bar.
   - Structural beams take `steps = [...]` (one correct attempt per step) and `budget_usd` / `agent_timeout_s`.
@@ -267,4 +269,24 @@ its own.
     runs at a 16 % L2 hit rate against an estimated ~32 % ceiling; that is the open P100k gap.
   - The run worktree is still on kforge d64621c. Move it with `tools/restart-run.sh <wt> mv5243-a <commit>`, then run
     `uv run kforge noise mv5243-a` once (the evaluator hash changed).
-
+- 2026-10-28 02:05: review fixes and a new bar (kforge 7a5c1fd, 16837b0, a3e5518, f82f8d9). The run worktree is
+  still on d64621c.
+  - Moving to f82f8d9 needs one `uv run kforge noise mv5243-a`: 16837b0 changed the evaluator hash (mv5243 is now
+    `c9e89075924d5caa`). The run's `run.toml` loads cleanly under the new config checks.
+  - The bar is twice the noise of the objective (a median of 3 runs, 5 in confirm), not of one run. For this op it
+    stays at `min_gain` 0.75 %, because the noise is ~0.2 %. It mostly matters for the decode op.
+  - Node side (16837b0):
+    - Every GPU-mode job takes the GPU lock, even with `--no-gate`.
+    - Profilers run in their own process groups and are killed on a timeout.
+    - `power` reads amd-smi at the GPU's PCI address. On mi300-9 the numbers agree with HIP's, so earlier power
+      results stand.
+    - The same-program hash for tidies now works: a rename-plus-comment tidy of checkpoint 03 hashes equal, and
+      kXcdBlock 32 -> 16 hashes different.
+  - Loop side (7a5c1fd):
+    - A plan step advances only on a correct attempt that changed the kernel.
+    - Stacks: chains stop at landed ancestors, a large near miss no longer blocks a stack, and the stack bar is the
+      decide bar.
+    - Unknown keys in a beam fail a restart; a bad edit mid-run keeps the last good config.
+    - `kforge dev` output for kernels under `ops/` goes to `dev/<op>/eval`.
+  - Checkpoint 03 is published with its repro against 02 (GPU 5): all 28 cases 1.046-1.114x, 58 checks pass. The
+    museum card `museum/moreh-sparse-mla-prefill` describes checkpoint 03.

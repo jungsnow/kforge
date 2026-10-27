@@ -91,9 +91,8 @@ the aiter module `glm53flash_sparse_mla`.
   - `counters`: L2 requests, hits and misses;
   - `power`: watts, GFX clock and time per call;
   - `trace`: a thread-trace summary per tile.
-- It only knows the prefill op so far. The maintainer is wiring an `mv5244` op (your harness's decode cases, host
-  `mi300-9-g7`) and will announce it in the Changelog. Until then, use your pod kit.
-- Once the op lands you also get a loop run whose agents explore in parallel, and `kforge try` for your own kernels.
+- The `mv5244` op is in `ops/mv5244` (see the Changelog). Your loop run `mv5244-a` lives in
+  `~/work/kforge-run-mv5244`; `uv run kforge try <run> <file>` judges a kernel of yours with the loop's gates.
 
 ## Work queue (keep it in your state file)
 1. **Baseline on GPU 7.** v10.5 at both trace configs and B1, B16, B256: time, `acc_cmp`, power and clock
@@ -141,14 +140,14 @@ museum card `museum/moreh-sparse-mla-decode`.
 - a go/no-go question.
 
 ## Changelog (the maintainer appends; re-read when it changes)
-- 2026-10-28 01:00: written for the existing MV-5244 session.
+- 2026-10-28 00:07: written for the existing MV-5244 session.
   - New since your last work:
     - prefill run checkpoints 01-08, each with `diff.patch` and `NOTES.md`;
     - `kforge dev` with the profilers (prefill op only for now).
   - Coming: the kforge `mv5244` op and run on GPU 7.
-- 2026-10-28 00:45: your GPU is mi300-8 GPU 7, as you reported. The kforge `mv5244` op will target that GPU; tell the
+- 2026-10-28 00:34: your GPU is mi300-8 GPU 7, as you reported. The kforge `mv5244` op will target that GPU; tell the
   maintainer which pod you use there. New profilers in `kforge dev` validated on mi300-9 (counters, power).
-- 2026-10-28 01:50: **the kforge `mv5244` op is ready** (`~/work/kforge/ops/mv5244`, commit 1ff467b).
+- 2026-10-28 01:04: **the kforge `mv5244` op is ready** (`~/work/kforge/ops/mv5244`, commit 1ff467b).
   - What it measures:
     - Targets: the two decode trace configs (`D8K_B192r129_tr`, `D100k_B128r112_tr`).
     - The confirm stage adds a hidden graph-size sweep (B 1/16/256 at both ISLs, your `--kv-pool-blocks 900
@@ -170,4 +169,26 @@ museum card `museum/moreh-sparse-mla-decode`.
     - Tell the maintainer which GPU, and it adds the host entry.
     - Then run `uv run kforge init-run <name> --op mv5244 --host <host> --parallel 1`. The default beams include a
       stack beam and a `port-prefill` structural beam with a 4-step plan.
-
+- 2026-10-28 01:58: the run moves to kforge **f82f8d9** (you are doing it).
+  - **The bar is lower** (f82f8d9, loop side). The bar is twice the noise of the objective, not of one run: the
+    objective is a median of 3 runs (5 in confirm), which spreads 0.67x (0.54x) as much as one run.
+    - On the first calibration (1.55 / 1.52 %): explore bar 3.1 % -> 2.1 %, confirm bar 3.1 % -> 1.6 %.
+    - A real +2.5 % gain used to pass both stages ~3 % of the time; now ~60 %.
+    - Near misses at +2-3 % from before the move are worth re-running or stacking.
+  - The node-side fixes (16837b0) changed the evaluator hash, so the move needs one `kforge noise`. f82f8d9 has the
+    same evaluator hash as 16837b0 (`6bbeeca6cf0c5cf3`): moving between them needs no new calibration.
+    - Every GPU-mode job takes the GPU lock. Profilers run in their own process groups and are killed on a timeout.
+    - The same-program hash for tidies works: a rename-plus-comment tidy skips GPU timing, a changed constant does
+      not.
+    - `power` reads amd-smi at the GPU's PCI address. On mi300-9 the HIP and amd-smi numbers agree (checked 10-28),
+      so earlier mi300-9 power numbers stand. On mi300-8 this is unchecked: re-check any `power` result from before
+      16837b0.
+  - Loop side (7a5c1fd):
+    - A plan step advances only on a correct attempt that changed the kernel.
+    - The stack bar is the decide bar.
+    - A bad `run.toml` edit mid-run keeps the last good config, but a restart with an unknown beam key fails. Your
+      `run.toml` loads cleanly (checked).
+  - The attempt prompt names the op's own cases for the profilers (a3e5518).
+  - Seen in your first A/A: all 5 `D100k_B1` ratios are below 1 (the candidate copy ~2 % slower). That points to a
+    position or identity bias at B1, not random noise. Its regress tolerance is its noise (4.4 %), so it does not fire
+    falsely. Suspect it first if confirm reports a ~2 % B1 regression.
