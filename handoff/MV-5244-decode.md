@@ -191,9 +191,10 @@ museum card `museum/moreh-sparse-mla-decode`.
   - The attempt prompt names the op's own cases for the profilers (a3e5518).
   - `trace` on mi300-8: the mi300-8 hosts now carry the decoder path (`att_decoder`, the same `/workspace/mv5076`
     NFS path as on mi300-9), in both `hosts.toml` files. It is untested on the v0.30 image: report the first result.
-  - Seen in your first A/A: all 5 `D100k_B1` ratios are below 1 (the candidate copy ~2 % slower). That points to a
-    position or identity bias at B1, not random noise. Its regress tolerance is its noise (4.4 %), so it does not fire
-    falsely. Suspect it first if confirm reports a ~2 % B1 regression.
+  - Corrected 02:12: A/A runs carry a per-job offset of 1-2 % on one case at a time. It is not a B1 bias. The first
+    A/A had `D100k_B1` -2.1 % in all 5 runs; the second had it flat and the D100k trace config +1.3 % in all 5.
+    Per-case noise estimates swing with it (`D100k_B1` 4.4 % -> 0.9 %, so its regress tolerance is now 1 %). Suspect
+    this first if a confirm flags a 1-2 % regression on a single hidden case.
 - 2026-10-28 02:03: move target is now **486205f** (same evaluator hash as 16837b0 and f82f8d9).
   - 52f47f8: the runs must agree on direction: all of 3 or 4 runs, all but one of 5 to 9.
   - 486205f: `ops/mv5244` runs 5 explore and 7 confirm timings (~70 s more per attempt). Simulated on your first A/A
