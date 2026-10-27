@@ -1,0 +1,46 @@
+{
+ "id": "repro-mv5243-03-three-small-changes-on-0036-each-20261028-0107",
+ "mode": "confirm",
+ "op": "mv5243",
+ "arch": "gfx942",
+ "gpu": 5,
+ "cases": [
+  "P8K_s2[0-4]",
+  "P100k_s2[0-4]"
+ ],
+ "repeats": 5,
+ "cfg": {
+  "isls": [
+   8192,
+   100000
+  ],
+  "prod": "vllm_ragged_kernel",
+  "measured_hbm_tbps": 4.06,
+  "measured_bf16_tflops": 614.0,
+  "spec_bf16_tflops": 1307.4,
+  "harness_timeout_s": 2700,
+  "optests": "/workspace/mv5243/mv-5181-kernel-candidates/optests",
+  "att_decoder": "/workspace/mv5076/tools/rocprof-trace-decoder-manylinux-2.28-0.1.6-Linux/opt/rocm/lib"
+ },
+ "cache": "/root/kforge-cache",
+ "gate": true,
+ "max_busy": 0.05,
+ "max_vram": 0.95,
+ "min_free_gb": 40,
+ "extra": {},
+ "confirm": {
+  "hidden_isls": [
+   8192,
+   100000,
+   10000,
+   32768
+  ],
+  "check_seeds": [
+   1,
+   2
+  ],
+  "check_q_scales": [
+   4.0
+  ]
+ }
+}
