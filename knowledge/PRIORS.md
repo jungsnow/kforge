@@ -59,8 +59,9 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
   --clock` per loaded second). The SMU runs MEM / FCLK either at 900 / 1300 or at 1300 / 1800 MHz, picked per
   workload. The high state costs ~4 % of GFX clock under the 750 W cap. At P100k_s20, checkpoint 08 landed in the high
   state (GFX 1444 MHz, 11640 us) and 04 in the low state (GFX 1503 MHz, 11459 us): 08 was 0.984x of 04, where an
-  earlier run had it 1.018x. A warm-loop A/B at the cap can flip on which state each kernel lands in. Record MEM and
-  FCLK with every power comparison, and trust cache-cold harness timings (A/A noise 0.2 %) over warm loops.
+  earlier run had it 1.018x. A warm-loop A/B at the cap can flip on which state each kernel lands in. The cache-cold
+  harness did not flip: on mi300-7 it had 08 at 1.06-1.11x of 04 over P100k s20-s24 (d7), and the E2E agreed. Record
+  MEM and FCLK with every power comparison, and trust cache-cold harness timings (A/A noise 0.2 %) over warm loops.
 - **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
   Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
   the measured share is an upper bound for that component.
