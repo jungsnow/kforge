@@ -18,6 +18,10 @@ target_cases = ["D8K_B192r129_tr", "D100k_B128r112_tr"]
 min_gain = 0.01       # decode calls are ~150 us: start at 1 % until the noise calibration says otherwise
 max_regress = 0.01
 max_head_cos_diff = 1e-5      # production reaches ~1.8e-6
+# Per-run noise is ~1.1 % on the objective (first A/A, mi300-8 GPU 5, 10-28). With 5 explore and 7 confirm runs a real
+# +2 % gain promotes ~60 % of the time instead of ~30 % at 3 / 5 (simulated on that noise), for ~70 s more per attempt.
+repeats = 5
+confirm_repeats = 7
 
 [node]
 isls = [8192, 100000]
