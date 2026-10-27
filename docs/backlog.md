@@ -4,10 +4,14 @@ Changes that wait for a reason to touch the evaluator. Each one changes the eval
 it needs one `kforge noise`. Batch them.
 
 ## Evaluator (node side)
-- **Co-tenant start-up during a job goes unseen** (mi300-9, 2026-10-28). The gate reads busy % and free VRAM at job
-  start and end only. A co-tenant server started during a `power` job (VRAM 59 -> 90 % on all 8 GPUs, GPUs 0-3 at
-  100 %) and the baseline timed 14 % slow, yet the job reported `ok`. Fix: mark a job `contaminated` when the GPU's
-  used VRAM (other processes) moves by more than a few GB between start and end, or sample it during the job.
+- **Activity between the start and end checks goes unseen** (mi300-9, 2026-10-28). The gate reads busy % and free
+  VRAM at job start and end, so a co-tenant still allocated or busy at the end is caught, but one that comes and goes
+  inside the job is not. A `power` job at P8K reported `ok` with its baseline 14 % slow; the co-tenant's VRAM rise
+  (59 -> 90 %, GPUs 0-3 at 100 %) was first seen at the next job's start. Fix: sample busy % and VRAM during the job
+  (a thread in `kforge.node.job`) and mark the job `contaminated` on any foreign activity.
+- **False "contaminated" from our own tail** (mv5244-a 0010, mi300-8 GPU 5, 2026-10-28): busy 24 % at the end check
+  with 0.1 % foreign VRAM, right after our subprocesses exited; the busy average still holds our last kernels. Once
+  in ten decode attempts; each costs a retry (~5 min). Fix: wait ~2 s before the end check, or require foreign VRAM.
 - **Calibration from one job is luck-prone** (mv5244-a, 2026-10-28). A/A offsets of 1-2 % last a whole job, and a case's
   noise estimate swung 0.9-4.4 % between two calibrations. Option: run the A/A as two jobs and keep the larger estimate
   per case. The regress tolerance already has a floor at the target noise (087fe9c).
