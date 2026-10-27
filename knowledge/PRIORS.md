@@ -52,10 +52,15 @@ Tags: power, occupancy, split-k, persistent-kernel, gfx942
   The checkpoint 08 / 04 ratio moved too: 1.076x on GPU 5 vs 1.09x on mi300-7 at P8K. Measure on the node that
   serves production, and sample loaded seconds only: averages that include the process start-up read ~610 W.
   GPU 5 at P8K also sat at MEM 900 / FCLK 1300 (`amd-smi metric --clock`, loaded seconds), so the fabric and HBM
-  clocks do not explain the gap. Plain VRAM occupancy does not either: on mi300-7 another process holding 144 GiB
-  (81 %) in one block cost 0.1-0.3 % (d7). Still open: fragmented VRAM (more translation misses on random gathers;
-  test with two processes interleaving 2 MiB blocks until full, then one exits, since process exit is what returns
-  memory to the driver), co-tenant SDMA / xGMI traffic that busy % does not show, firmware or silicon.
+  clocks do not explain the gap. Neither does the co-tenant: on mi300-7 another process holding 81 % of VRAM cost
+  0.1-0.3 % (d7), and on mi300-9 GPU 5 with no other process at all checkpoint 08 timed 9260 us at P8K, the same as
+  with the co-tenant's 59 % (9264 us). Left: firmware or silicon.
+- **Two memory power states at the cap** (mi300-9 GPU 5, empty, 2026-10-28, `kforge dev power` + `amd-smi metric
+  --clock` per loaded second). The SMU runs MEM / FCLK either at 900 / 1300 or at 1300 / 1800 MHz, picked per
+  workload. The high state costs ~4 % of GFX clock under the 750 W cap. At P100k_s20, checkpoint 08 landed in the high
+  state (GFX 1444 MHz, 11640 us) and 04 in the low state (GFX 1503 MHz, 11459 us): 08 was 0.984x of 04, where an
+  earlier run had it 1.018x. A warm-loop A/B at the cap can flip on which state each kernel lands in. Record MEM and
+  FCLK with every power comparison, and trust cache-cold harness timings (A/A noise 0.2 %) over warm loops.
 - **Measure energy shares with ablations** (remove one component, time it against the full kernel in one process).
   Caveat: when an ablation freezes the data (no gathers, no stores), MFMA and LDS stop toggling and draw less, so
   the measured share is an upper bound for that component.
