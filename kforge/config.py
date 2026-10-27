@@ -115,6 +115,12 @@ def _beam(d: dict, where: Path) -> Beam:
     _require(d, ("name", "kind"), where)
     if d["kind"] not in BEAM_KINDS:
         raise ValueError(f"{where}: beam {d['name']!r} has kind {d['kind']!r}, expected one of {BEAM_KINDS}")
+    unknown = sorted(set(d) - {f.name for f in fields(Beam)})
+    if unknown:
+        raise ValueError(f"{where}: beam {d['name']!r} has unknown keys {unknown}")
+    steps = d.get("steps", [])
+    if not isinstance(steps, list) or not all(isinstance(x, str) for x in steps):
+        raise ValueError(f"{where}: beam {d['name']!r}: steps must be a list of strings")
     return Beam(name=d["name"], kind=d["kind"], weight=int(d.get("weight", 1)), brief=d.get("brief", ""),
                 tags=tuple(d.get("tags", ())), steps=tuple(d.get("steps", ())),
                 budget_usd=float(d.get("budget_usd", 0.0)), agent_timeout_s=int(d.get("agent_timeout_s", 0)))

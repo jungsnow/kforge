@@ -12,6 +12,7 @@ import dataclasses
 import json
 import statistics
 import time
+import uuid
 from pathlib import Path
 
 from . import evaluate, profile
@@ -50,13 +51,21 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
     node_repeats = repeats if mode == "explore" else 1
     results = []
     for i in range(n):
-        tag = f"dev{mode[0]}-{cand.name}-{time.strftime('%H%M%S')}"
-        res = evaluate.submit(repo, op, host, tag, MODES[mode], cand, base, cand / "eval" / tag, list(op.target_cases),
+        tag = f"dev-{mode}-{cand.name}-{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        out = _out_dir(repo, op_name, cand, tag)
+        res = evaluate.submit(repo, op, host, tag, MODES[mode], cand, base, out, list(op.target_cases),
                               node_repeats, poll_s=5, extra=extra)
         results.append(res)
         _report(mode, res, log, f"run {i + 1}/{n} " if n > 1 else "")
-        _ledger(repo, op_name, host_name, mode, cand, base, gate, res)
+        _ledger(repo, op_name, host_name, mode, cand, base, gate, res, out)
     return results
+
+
+def _out_dir(repo: Path, op: str, cand: Path, tag: str) -> Path:
+    """Where a job's local copy goes: next to the kernel, unless the kernel is inside the repo's ops/ (a published
+    checkpoint), whose files are part of the package pushed to the GPU host and of git."""
+    ops = (repo / "ops").resolve()
+    return (repo / "dev" / op / "eval" / tag) if cand.is_relative_to(ops) else (cand / "eval" / tag)
 
 
 def _report(mode: str, res: dict, log, prefix: str) -> None:
@@ -90,12 +99,14 @@ def _report(mode: str, res: dict, log, prefix: str) -> None:
         log(f"{prefix}warning: GPU busy {gpu['after'].get('busy')} right after the job (a co-tenant?)")
 
 
-def _ledger(repo: Path, op: str, host: str, mode: str, cand: Path, base: Path, gate: bool, res: dict) -> None:
+def _ledger(repo: Path, op: str, host: str, mode: str, cand: Path, base: Path, gate: bool, res: dict,
+            out: Path) -> None:
     d = repo / "dev" / op
     d.mkdir(parents=True, exist_ok=True)
     sp = _speedups(res, target_only=(mode == "explore"))
     row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": mode, "host": host, "gate": gate,
-           "cand": str(cand), "base": str(base), "status": res.get("status"), "reason": str(res.get("reason"))[:500],
+           "cand": str(cand), "base": str(base), "out": str(out), "status": res.get("status"),
+           "reason": str(res.get("reason"))[:500],
            "checks_failed": [c.get("case") for c in res.get("checks", []) if not c.get("passed")],
            "checks": len(res.get("checks", [])),
            "speedups": {k: round(v["speedup"], 4) for k, v in sp.items()},

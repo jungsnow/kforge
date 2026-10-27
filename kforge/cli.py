@@ -24,9 +24,9 @@ DEFAULT_BEAMS = [Beam("exploit", "exploit", 2, "small focused changes to the inc
 
 def run_dir(name: str) -> Path:
     """A run by name (REPO/runs/NAME) or by path (a run kept in another worktree, e.g. for publish from main)."""
-    d = Path(name).expanduser()
+    d = Path(name).expanduser().resolve()
     if not (d / "run.toml").exists():
-        d = REPO / "runs" / name
+        d = (REPO / "runs" / name).resolve()
     if not (d / "run.toml").exists():
         sys.exit(f"no run {name!r} (expected {d}/run.toml); create it with `kforge init-run`")
     return d
@@ -179,7 +179,8 @@ def cmd_profile(mode: str):
     def go(a):
         res = _attempt_job(a, mode, _profile_extra(a))
         print(profile.render(mode, res))
-        if res.get("status") != "ok":
+        prof = res.get("profile") or {}
+        if res.get("status") != "ok" or "error" in prof or "error" in (prof.get("cand") or {}):
             sys.exit(1)
     return go
 
@@ -304,12 +305,12 @@ def parser() -> argparse.ArgumentParser:
     add("compile", cmd_compile, "(agent tool) build on the GPU host, print the ISA table", *tool)
     add("check", cmd_check, "(agent tool) correctness on small cases", *tool)
     add("bench", cmd_bench, "(agent tool) rough timing against the parent on two cases", *tool)
-    prof = ((("--cases",), {"default": None, "help": "comma-separated trace cases, e.g. P100k_s21,P8K_s20"}),
+    prof = ((("--cases",), {"default": None, "help": "comma-separated case names as the scoreboard shows them"}),
             (("--seconds",), {"type": float, "default": None, "help": "power: seconds per kernel per round"}))
     add("counters", cmd_profile("counters"), "(agent tool) L2 counters of your kernel and the parent", *tool, *prof)
     add("power", cmd_profile("power"), "(agent tool) watts, GFX clock and time per call, yours and the parent's",
         *tool, *prof)
-    add("trace", cmd_profile("trace"), "(agent tool) thread-trace summary of yours and the parent (P100k_s20)",
+    add("trace", cmd_profile("trace"), "(agent tool) thread-trace summary of yours and the parent (one case)",
         *tool, *prof)
     add("dev", cmd_dev, "fast dev loop outside any run: compile / check / bench / explore a kernel dir against another",
         (("mode",), {"choices": ("compile", "check", "bench", "explore", "counters", "power", "trace")}), "cand",

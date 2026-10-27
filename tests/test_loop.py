@@ -552,4 +552,36 @@ def test_structural_plan_moves_on_after_a_correct_step_with_the_beam_budget(kb):
     assert "1. split PV by dims <- this attempt" in first["task"]
     assert "1. split PV by dims (done)" in second["task"] and "2. drop the V^T store <- this attempt" in second["task"]
     assert first["budget"] == 12.0 and first["timeout"] == 7200
-    assert loop.ledger.state()["plans"]["redesign"] == 2
+    assert loop.ledger.state()["plans"]["redesign"] == {"step": 2, "head": "0002"}
+
+
+def test_a_plan_step_that_changed_nothing_does_not_count(kb):
+    beam = Beam("redesign", "structural", 1, steps=("a", "b"))
+    base = (kb / "ops" / "demo" / "checkpoints" / "00-base" / "kernel.cu").read_text()
+    loop = _loop_with(kb, [beam], RecordingAgent(base, "// cost: 104\nint b;\n"))
+    loop.run(2, poll_s=0.01)
+    rows = loop.ledger.rows()
+    assert not rows[0].get("changed")                           # the agent restored the parent
+    assert loop.ledger.state()["plans"]["redesign"] == {"step": 1, "head": "0002"}
+
+
+def test_the_next_step_builds_on_the_last_step_even_when_slower(kb):
+    beam = Beam("redesign", "structural", 1, steps=("a", "b", "c"))
+    agent = RecordingAgent("// cost: 101\nint a;\n", "// cost: 108\nint b;\n", "// cost: 103\nint c;\n")
+    loop = _loop_with(kb, [beam], agent)
+    loop.run(3, poll_s=0.01)
+    rows = loop.ledger.rows()
+    assert [r["parent"] for r in rows][1:] == ["0001", "0002"]   # step 3 starts from step 2, not the faster step 1
+
+
+def test_wrappers_are_rewritten_when_their_body_changes(kb):
+    loop = make(kb, FakeAgent())
+    w = loop.wrappers()
+    first = (loop.dir / "bin" / "counters").read_text()
+    assert first.index('"$@"') < first.index("--run")              # the run's arguments come last
+    (loop.dir / "bin" / "counters").chmod(0o555)
+    (loop.dir / "bin" / "counters").unlink()
+    (loop.dir / "bin" / "counters").write_text("#!/bin/sh\necho old\n")
+    (loop.dir / "bin" / "counters").chmod(0o555)
+    loop.wrappers()                                                  # a read-only stale body is replaced, no error
+    assert (loop.dir / "bin" / "counters").read_text() == first and w["counters"].endswith("counters")

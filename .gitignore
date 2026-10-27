@@ -8,3 +8,4 @@ third_party/
 dev/
 handoff/state/
 handoff/so-*/
+ops/*/checkpoints/*/eval/

@@ -35,33 +35,42 @@ STACK_MAX = 4                                                    # near misses o
 
 def stack_candidates(rows: list[dict], expanded: dict, stacked, landed, bar: float) -> list[dict]:
     """Near misses worth combining into one attempt: correct, a positive gain with no case below -1 %, not stacked
-    before and not already in the incumbent. Of a chain (a near miss built on another), only the best counts. The best
-    ones, up to STACK_MAX, when their gains add up to the bar with a 30 % margin; else none."""
+    before and not already in the incumbent. Rows that share an unlanded ancestor carry its change in their diffs, so
+    of each such chain (walked over every row, near miss or not) only the best counts. The best ones, at least two and
+    at most STACK_MAX, once their gains add up to the bar with a 30 % margin; else none."""
     pool = [r for r in rows if r.get("verdict") == "near_miss" and (r.get("objective") or 0) > 0
             and r["id"] not in stacked and r["id"] not in landed and expanded.get(r["id"], 0) < MAX_EXPAND
             and min((r.get("per_case") or {}).values(), default=1.0) >= 0.99]
-    by_id = {r["id"]: r for r in pool}
+    parent = {r["id"]: r.get("parent") for r in rows}
+
+    def root(rid: str) -> str:                       # the oldest ancestor that has not landed in the incumbent
+        seen = {rid}
+        while parent.get(rid) in parent and parent[rid] not in landed and parent[rid] not in seen:
+            rid = parent[rid]
+            seen.add(rid)
+        return rid
+
     best = {}
-    for r in pool:                                   # chain root: follow parents while they are near misses here
-        root = r["id"]
-        while by_id.get(root, {}).get("parent") in by_id:
-            root = by_id[root]["parent"]
-        if root not in best or r["objective"] > best[root]["objective"]:
-            best[root] = r
+    for r in pool:
+        k = root(r["id"])
+        if k not in best or r["objective"] > best[k]["objective"]:
+            best[k] = r
     picked, total = [], 0.0
     for r in sorted(best.values(), key=lambda r: -r["objective"]):
-        if len(picked) == STACK_MAX or total >= 1.3 * bar:
-            break
         picked.append(r)
         total += r["objective"]
+        if len(picked) == STACK_MAX or (len(picked) >= 2 and total >= 1.3 * bar):
+            break
     return picked if len(picked) >= 2 and total >= 1.3 * bar else []
 
 
-def pick_parent(beam: Beam, rows: list[dict], incumbent: dict, expanded: dict) -> dict:
+def pick_parent(beam: Beam, rows: list[dict], incumbent: dict, expanded: dict, plan: dict | None = None) -> dict:
     """exploit/human/tidy: the incumbent. near_miss: the best unexpanded near-miss. structural: the best correct
     attempt of its own lineage (a slower first step of a redesign is still its best stepping stone)."""
     if beam.kind == "near_miss":
         row = _best(near_misses(rows, expanded))
+    elif beam.kind == "structural" and plan and plan.get("head") and plan.get("step", 0) < len(beam.steps):
+        row = next((r for r in rows if r["id"] == plan["head"]), None)   # the next step builds on the last one done
     elif beam.kind == "structural":
         row = _best([r for r in rows if r.get("beam") == beam.name and r.get("verdict") in CORRECT])
     else:

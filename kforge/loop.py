@@ -41,6 +41,13 @@ class Task:
     inc: dict | None = None         # the incumbent when the task was made: the attempt is judged against it
     waive: str | None = None        # operator's reason to judge a hand-written kernel without the per-line bar
     stack: tuple = ()               # stack beam: the near-miss attempt ids to combine
+    plan_step: int | None = None    # planned structural beam: the step this attempt takes
+
+
+def plan_of(state: dict, beam: str) -> dict:
+    """A planned beam's progress: {"step": next step index, "head": the row that did the last step}."""
+    p = state.get("plans", {}).get(beam, {"step": 0, "head": None})
+    return p if isinstance(p, dict) else {"step": int(p), "head": None}
 
 
 def now() -> str:
@@ -307,14 +314,16 @@ class Loop:
                 return Task(Beam("human", "human"), inc, idea=item.text, file=file, item=item.id, inc=dict(inc),
                             waive=item.waive if file else None)
             rows = self.ledger.rows()
+            bar = max(self.op.gates.min_gain, 2 * self._target_noise())       # decide()'s bar
             stack = stack_candidates(rows, st["expanded"], set(st.get("stacked", [])), self._ancestry(inc["id"]),
-                                     self.op.gates.min_gain) if any(b.kind == "stack" for b in cfg.beams) else []
+                                     bar) if any(b.kind == "stack" for b in cfg.beams) else []
             avail = {b.name for b in cfg.beams
                      if b.kind in ("exploit", "structural") or (b.kind == "near_miss" and near_misses(rows, st["expanded"]))
                      or (b.kind == "stack" and stack)}
             swrr = dict(st["swrr"])
             beam = pick_beam(cfg.beams, swrr, avail)
-            parent = pick_parent(beam, rows, inc, st["expanded"])
+            plan = plan_of(st, beam.name) if beam.kind == "structural" and beam.steps else None
+            parent = pick_parent(beam, rows, inc, st["expanded"], plan)
             ids = tuple(r["id"] for r in stack) if beam.kind == "stack" else ()
 
             def save(s):
@@ -325,7 +334,7 @@ class Loop:
                     s.setdefault("stacked", []).extend(ids)
 
             self.ledger.update_state(save)
-            return Task(beam, parent, inc=dict(inc), stack=ids)
+            return Task(beam, parent, inc=dict(inc), stack=ids, plan_step=plan["step"] if plan else None)
 
     # -- one attempt
     def wrappers(self) -> dict:
@@ -337,9 +346,11 @@ class Loop:
         for name in TOOLS:
             w = bindir / name
             args = ' "$@"' if name in PROFILE_TOOLS else ""       # the profilers take --cases / --seconds
-            body = (f'#!/bin/sh\nexec "{sys.executable}" -I -m kforge.cli {name} --run "{self.dir}" --attempt "$PWD"'
-                    f'{args}\n')
+            # The agent's arguments go first: argparse keeps the last --run / --attempt, so they cannot be redirected.
+            body = (f'#!/bin/sh\nexec "{sys.executable}" -I -m kforge.cli {name}{args} --run "{self.dir}" '
+                    f'--attempt "$PWD"\n')
             if not w.exists() or w.read_text() != body:
+                w.unlink(missing_ok=True)                      # it is read-only (0o555)
                 w.write_text(body)
                 w.chmod(0o555)
             out[name] = str(w)
@@ -384,7 +395,7 @@ class Loop:
             notes=[i.text for i in inbox.items(self.dir) if i.kind == "note"],
             reading=knowledge.reading_list(self.repo, set(op.tags) | set(task.beam.tags)), rebased_on=rebased_on,
             parent_landed=landed, stack=[r for r in rows if r["id"] in task.stack],
-            plan=task.beam.steps, plan_step=st.get("plans", {}).get(task.beam.name, 0))
+            plan=task.beam.steps, plan_step=task.plan_step or 0)
         return build_task(op, ctx, self.repo)
 
     def run_task(self, task: Task) -> dict:
@@ -393,20 +404,29 @@ class Loop:
                "dir": f"attempts/{aid}", "started": now(), "idea": task.idea, "inbox_item": task.item}
         if task.stack:
             row["stack"] = list(task.stack)
-        if task.beam.steps:
-            row["plan_step"] = self.ledger.state().get("plans", {}).get(task.beam.name, 0)
+        if task.plan_step is not None:
+            row["plan_step"] = task.plan_step
         try:
             row = self._attempt(row, task)
-            if task.beam.steps and row.get("verdict") in CORRECT:   # a correct step: the next attempt takes the next
-                step = row["plan_step"]
-                self.ledger.update_state(lambda s: s.setdefault("plans", {}).__setitem__(
-                    task.beam.name, max(s.get("plans", {}).get(task.beam.name, 0), step + 1)))
+            if task.plan_step is not None and row.get("verdict") in CORRECT and row.get("changed"):
+                self._advance_plan(task.beam.name, task.plan_step, row["id"])
+            if task.stack and row.get("verdict") == "inconclusive" and row.get("infra"):
+                self.ledger.update_state(lambda s: s.__setitem__(      # never really tried: they may stack again
+                    "stacked", [i for i in s.get("stacked", []) if i not in task.stack]))
             return row
         except Exception as e:  # noqa: BLE001 - logged as an inconclusive attempt; the run goes on
             self.log(f"{aid}: loop error\n{traceback.format_exc()}")
             row["infra"] = True
             return self._finish(row, Verdict("inconclusive", reasons=[f"loop error: {type(e).__name__}: {e}"]),
                                 bury=False)
+
+    def _advance_plan(self, beam: str, step: int, row_id: str) -> None:
+        """A correct attempt that changed the kernel did step `step`: the next attempt takes step + 1 from this row
+        (unless a parallel attempt of the same beam got there first)."""
+        def save(s):
+            if plan_of(s, beam)["step"] == step:
+                s.setdefault("plans", {})[beam] = {"step": step + 1, "head": row_id}
+        self.ledger.update_state(save)
 
     def _ancestry(self, row_id: str) -> set:
         """Ids of a row and its parents (tidies and promotions included): every change in that kernel."""
@@ -475,8 +495,9 @@ class Loop:
                 a = res.answer
                 row.update(idea=a.get("idea", "") or task.idea, expected_gain_pct=a.get("expected_gain_pct"),
                            arithmetic=a.get("arithmetic", ""), tags=a.get("tags", []), risk=a.get("risk", ""))
+            row["changed"] = bool(diff(self._snapshot(aid, "start"), adir, self.op.editable)[1])
             if not res.ok:
-                if not diff(self._snapshot(aid, "start"), adir, self.op.editable)[1]:
+                if not row["changed"]:
                     row["infra"] = not res.cost_usd       # no answer and no spend: the API was not reachable
                     return self._finish(row, Verdict("inconclusive", reasons=[f"agent: {res.error}"]), bury=False)
                 row["idea"] = row.get("idea") or f"(the agent ended without an answer: {res.error[:120]})"
@@ -560,6 +581,9 @@ class Loop:
         res = self.submit(job_id, "compile", adir, inc_dir, out, list(self.op.target_cases), 1)
         b = res.get("build", {})
         cand, inc = (b.get("cand") or {}).get("isa_sha"), (b.get("inc") or {}).get("isa_sha")
+        pinned = self.ledger.state().get("evaluator_sha")
+        if pinned and res.get("evaluator_sha") and res["evaluator_sha"] != pinned:
+            return None                                    # another evaluator built it: time it (sanity rejects it)
         if res.get("status") == "ok" and cand and cand == inc:
             self.log(f"{tag}: same ISA as the incumbent ({cand}); skipping GPU timing")
             return res
@@ -587,7 +611,8 @@ class Loop:
             if (adir / f).exists():
                 shutil.copyfile(adir / f, cdir / f)
         shutil.copyfile(adir / "diff.patch", cdir / ("tidy.patch" if tidy else "diff.patch"))
-        (cdir / "result.json").write_text(json.dumps(res, indent=1))
+        if not row.get("same_isa"):                        # a same-program tidy keeps the timed result it replaces
+            (cdir / "result.json").write_text(json.dumps(res, indent=1))
         (cdir / "NOTES.md").write_text(self._notes(row, res, old, tidy))
         row["promoted"] = True
         row["checkpoint"] = cdir.name
@@ -615,6 +640,9 @@ class Loop:
                  + (" (readability pass)" if tidy else "") + ".", ""]
         if row.get("arithmetic"):
             lines += [f"Why: {row['arithmetic']}", "", f"Expected: {row.get('expected_gain_pct')} %.", ""]
+        if row.get("same_isa"):
+            return "\n".join(lines + [f"Compiles to the same device and host assembly as `{old['id']}`: the timings "
+                                       "and checks of that version stand; nothing was re-timed.", ""])
         lines += ["| case | before us | after us | speedup |", "|---|---|---|---|"]
         for case, t in res.get("timings", {}).items():
             if t.get("runs"):
