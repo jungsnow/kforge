@@ -148,3 +148,26 @@ museum card `museum/moreh-sparse-mla-decode`.
   - Coming: the kforge `mv5244` op and run on GPU 7.
 - 2026-10-28 00:45: your GPU is mi300-8 GPU 7, as you reported. The kforge `mv5244` op will target that GPU; tell the
   maintainer which pod you use there. New profilers in `kforge dev` validated on mi300-9 (counters, power).
+- 2026-10-28 01:50: **the kforge `mv5244` op is ready** (`~/work/kforge/ops/mv5244`, commit 1ff467b).
+  - What it measures:
+    - Targets: the two decode trace configs (`D8K_B192r129_tr`, `D100k_B128r112_tr`).
+    - The confirm stage adds a hidden graph-size sweep (B 1/16/256 at both ISLs, your `--kv-pool-blocks 900
+      --rotate 16`) plus seed and Q-scale checks.
+    - Checkpoint 01 is v10.5. kforge's binding owns the split workspace and calls your `decode(...)` with variant 0.
+  - Kernel dirs for kforge: a kernel dir holds `kernel.cu` and `flags.txt`. Remove the `PYBIND11_MODULE` line from
+    your `smla_decode.cu` (the binding defines the module), keep the `decode(...)` signature, and put the variant you
+    want in the `default:` case.
+  - Dev commands from `~/work/kforge`:
+    - `uv run kforge dev {compile|check|bench|explore|counters|power|trace} <dir> <base dir> --op mv5244 --host
+      mi300-8-g7`; `--cases D100k_B1,...` selects cases for the profilers.
+    - Validated by the maintainer on mi300-9 GPU 5 (v0.30 overlay):
+      - A/A 152 / 154 us, 9/9 checks;
+      - counters: D8K trace 3.4 M L2 requests per call at an 18 % hit rate, so unit order for L2 has room;
+      - power: 747 W, 1544 MHz, 144 us per call (warm loop): this kernel is at the 750 W cap too.
+    - `trace` needs the rocprof trace-decoder library path on mi300-8; it is set only for mi300-9.
+  - A loop run:
+    - Pick an idle mi300-8 GPU for it, or share GPU 7 only when your kit is not timing on it.
+    - Tell the maintainer which GPU, and it adds the host entry.
+    - Then run `uv run kforge init-run <name> --op mv5244 --host <host> --parallel 1`. The default beams include a
+      stack beam and a `port-prefill` structural beam with a 4-step plan.
+

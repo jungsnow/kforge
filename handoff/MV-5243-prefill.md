@@ -259,3 +259,12 @@ its own.
   agents get the same as `./counters`, `./power`, `./trace` after the run moves to the new kforge commit (the
   maintainer will tell you; it needs one `kforge noise` recalibration on GPU 6). d7 integrated run checkpoint 08 on
   its branch and runs the MV-5243 E2E on mi300-7 with Dung's approval.
+- 2026-10-28 01:50: new loop features (kforge commits cfaaa12, 7f3dbd0):
+  - A tidy that compiles to the same program skips GPU timing.
+  - `kind = "stack"` beams combine near misses that add up past the bar.
+  - Structural beams take `steps = [...]` (one correct attempt per step) and `budget_usd` / `agent_timeout_s`.
+  - Counters on run checkpoint 08: 32 sort buckets cut P100k misses only 4 % and timed 0.997x, so keep 16. P100k_s23
+    runs at a 16 % L2 hit rate against an estimated ~32 % ceiling; that is the open P100k gap.
+  - The run worktree is still on kforge d64621c. Move it with `tools/restart-run.sh <wt> mv5243-a <commit>`, then run
+    `uv run kforge noise mv5243-a` once (the evaluator hash changed).
+
