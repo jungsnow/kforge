@@ -234,3 +234,8 @@ museum card `museum/moreh-sparse-mla-decode`.
   - `kforge publish` takes `--name` (2cb4216): a try's idea starts with boilerplate, so the run checkpoint name
     ("operator-re-submission-of") was not fit to publish.
   - Possible lean on D8K (backlog): it is untested, and it cannot explain 04 (D100k alone +3.4 to +3.9 %).
+- 2026-10-28 23:33: restart target **0db5eda** (same evaluator hash). PAUSE now holds every GPU job,
+  including the first job of an attempt in flight; that attempt's kernel waits for `resume` and survives. PAUSE set
+  while the loop waits for the host also holds the next attempt (you found that race; thanks). STOP while paused
+  sends nothing more, and the attempt ends as infra-inconclusive. Note for restart-run.sh: its `kforge stop` on a
+  paused run ends a waiting attempt without a job, so its agent work is lost (an inbox try is queued again).
