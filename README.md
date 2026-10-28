@@ -81,7 +81,8 @@ kforge report RUN                      # runs/RUN/report.md: promotions, predict
 ```
 
 `runs/RUN/run.toml` is re-read before every attempt. Use it to add or retire beams, change weights or switch the
-model.
+model. Change `host` to move the run to another GPU: noise and times belong to one GPU, so the loop recalibrates
+on the new host before its next attempt (~10 min), and refuses a job judged against a scoreboard from another host.
 
 ## After a run
 

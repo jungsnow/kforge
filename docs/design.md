@@ -175,7 +175,7 @@ Any of these makes kforge a failure, even if it runs:
 | `kforge note RUN "…"` | shown in every later prompt |
 | `kforge try RUN file.cu` | evaluated like an attempt, with source = human |
 | `kforge pause RUN` / `resume RUN` | the loop finishes the attempt in flight, then waits |
-| edit `runs/RUN/run.toml` | beams, weights and the objective are re-read before every attempt |
+| edit `runs/RUN/run.toml` | beams, weights and the objective are re-read before every attempt; a new `host` is calibrated before the next attempt |
 | `kforge advise RUN` | a stronger model reads the run and proposes new beams; a person adds them |
 
 ## Knowledge

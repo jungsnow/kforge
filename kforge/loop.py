@@ -89,14 +89,14 @@ def diff(old_dir: Path, new_dir: Path, files) -> tuple:
 
 def board(result: dict, key: str = "inc_us") -> list:
     """Per visible case: median time of one side (the new incumbent is the candidate of its confirm result),
-    production time, speed of light."""
+    production time, speed of light, and the host that measured it."""
     out = []
     for case, t in result.get("timings", {}).items():
         if t.get("hidden") or not t.get("runs"):
             continue
         us = median([r[key] for r in t["runs"]])
         prod = [r["prod_us"] for r in t["runs"] if r.get("prod_us")]
-        out.append({"case": case, "target": bool(t.get("target")), "us": us,
+        out.append({"case": case, "target": bool(t.get("target")), "us": us, "host": result.get("host"),
                     "prod_us": median(prod) if prod else None, "sol_us": t.get("sol_us")})
     return out
 
@@ -238,9 +238,10 @@ class Loop:
                     return res
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
+            host = self.cfg.host                  # stamped on the result: noise and times belong to one GPU
             with self.gpu:
-                self.log(f"{tag}: {mode} on {self.cfg.host}" + (f" (try {attempt})" if attempt > 1 else ""))
-                res = self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats)
+                self.log(f"{tag}: {mode} on {host}" + (f" (try {attempt})" if attempt > 1 else ""))
+                res = dict(self.submit(job_id, mode, cand, inc, out, list(self.op.target_cases), repeats), host=host)
             res = self.sanity(res, pinned, board)
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
@@ -252,9 +253,10 @@ class Loop:
 
     def sanity(self, res: dict, pinned: bool = True, board: list | None = None) -> dict:
         """Results the run must not decide on: from another evaluator or harness than the run was calibrated with
-        (unless calibrating), missing a target case, or with the incumbent drifting from its calibrated time (a
-        co-tenant's burst inside a job slows every kernel in it; the before/after checks cannot see it). `board` is
-        the scoreboard of the incumbent the job timed; calibration has none and is checked against the op's cases."""
+        (unless calibrating), from another host than the scoreboard, missing a target case, or with the incumbent
+        drifting from its calibrated time (a co-tenant's burst inside a job slows every kernel in it; the
+        before/after checks cannot see it). `board` is the scoreboard of the incumbent the job timed; calibration has
+        none and is checked against the op's cases."""
         if res.get("status") != "ok":
             return res
         st = self.ledger.state()
@@ -265,6 +267,11 @@ class Loop:
                                                            f"evaluator or the harness changed; recalibrate with "
                                                            f"`kforge noise`"}
         ref = board if board is not None else (st["incumbent"].get("board", []) if pinned else [])
+        others = {b.get("host") for b in ref} - {None, res.get("host")}
+        if res.get("host") and others:
+            return {"status": "error", "reason": f"ran on {res['host']}, but its scoreboard was measured on "
+                                                 f"{', '.join(sorted(others))}: the run changed hosts; the loop "
+                                                 f"recalibrates before its next attempt"}
         board_us = {b["case"]: b["us"] for b in ref if b.get("target")}
         timings = res.get("timings") or {}
         if board_us:
@@ -303,6 +310,17 @@ class Loop:
         self.ledger.update_state(save)
         self.log(f"calibrated: noise {json.dumps({k: round(v, 4) for k, v in noise.items()})}")
         return noise
+
+    def ensure_calibrated(self) -> None:
+        """Calibrate when the run has no scoreboard yet, or when run.toml names another host than the one that
+        measured it (a scoreboard from before hosts were recorded is kept)."""
+        with self.sched:
+            b = self.ledger.state()["incumbent"].get("board")
+            others = {x.get("host") for x in b or []} - {None, self.cfg.host}
+            if others:
+                self.log(f"the run moved from {', '.join(sorted(others))} to {self.cfg.host}: recalibrating")
+            if not b or others:
+                self.calibrate()
 
     # -- scheduling
     def next_task(self) -> Task:
@@ -722,8 +740,7 @@ class Loop:
             raise RuntimeError(f"a loop already runs for {self.dir.name} (pid {pid.read_text()})")
         pid.write_text(str(os.getpid()))
         try:
-            if not self.ledger.state()["incumbent"].get("board"):
-                self.calibrate()
+            self.ensure_calibrated()
             budget = [attempts if attempts is not None else max(0, self.cfg.max_attempts - len(self.ledger.rows()))]
 
             def take() -> bool:
@@ -742,6 +759,7 @@ class Loop:
                         self.wait_for_host(poll_s)
                         if self.stopped():
                             return
+                        self.ensure_calibrated()             # run.toml may name another host by now
                         self.backoff(self.run_task(self.next_task()), poll_s)
                     except Exception:  # noqa: BLE001 - a bad config edit or a bug: log, wait, try again
                         self.log("loop error (attempt not counted):\n" + traceback.format_exc())

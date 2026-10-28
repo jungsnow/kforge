@@ -343,6 +343,55 @@ def test_recalibration_after_an_evaluator_change_repins_it(kb):
     assert loop.evaluate("explore", inc, inc, "x", 1)["status"] == "ok"     # later jobs match the new pin
 
 
+def move(loop, host="other"):
+    p = loop.dir / "run.toml"
+    p.write_text(re.sub(r"(?m)^host = .*$", f'host = "{host}"', p.read_text()))
+
+
+def test_the_scoreboard_records_the_host_it_was_measured_on(kb):
+    loop = make(kb, FakeAgent())
+    assert {b["host"] for b in loop.ledger.state()["incumbent"]["board"]} == {"local"}
+
+
+def test_a_job_on_another_host_than_the_scoreboard_is_refused(kb):
+    """Noise and times are per GPU: after a run.toml edit to another host, the old calibration must not judge jobs."""
+    loop = make(kb, FakeAgent())
+    move(loop)
+    inc = loop.path(loop.ledger.state()["incumbent"]["dir"])
+    res = loop.evaluate("explore", inc, inc, "x", 1)
+    assert res["status"] == "error" and "other" in res["reason"] and "local" in res["reason"]
+
+
+def test_the_loop_recalibrates_on_a_new_host_before_its_next_attempt(kb):
+    loop = make(kb, FakeAgent("// cost: 90\n"))
+    move(loop)
+    loop.run(1, poll_s=0.001)
+    assert (loop.dir / "loop.log").read_text().count("calibrated:") == 2
+    assert loop.ledger.rows()[0]["verdict"] == "win"
+    assert {b["host"] for b in loop.ledger.state()["incumbent"]["board"]} == {"other"}
+
+
+def test_a_host_change_during_an_attempt_makes_it_inconclusive_not_a_failure(kb):
+    class MovesHost(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            move(loop)
+            return super().__call__(adir, cfg, ro_dirs)
+
+    loop = make(kb, MovesHost("// cost: 90\n"))
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[0]
+    assert row["verdict"] == "inconclusive" and row["infra"] and "other" in " ".join(row["reasons"])
+
+
+def test_a_scoreboard_from_before_hosts_were_recorded_is_kept(kb):
+    loop = make(kb, FakeAgent("// cost: 90\n"))
+    loop.ledger.update_state(lambda s: [b.pop("host") for b in s["incumbent"]["board"]])
+    move(loop)
+    loop.run(1, poll_s=0.001)
+    assert (loop.dir / "loop.log").read_text().count("calibrated:") == 1
+    assert loop.ledger.rows()[0]["verdict"] == "win"
+
+
 def test_attempt_whose_incumbent_was_replaced_is_judged_against_its_own(kb):
     """A promotion while an agent works must not turn the attempt into a 'regress' of the promotion it lacks."""
     seen = []
