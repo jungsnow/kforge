@@ -239,3 +239,9 @@ museum card `museum/moreh-sparse-mla-decode`.
   while the loop waits for the host also holds the next attempt (you found that race; thanks). STOP while paused
   sends nothing more, and the attempt ends as infra-inconclusive. Note for restart-run.sh: its `kforge stop` on a
   paused run ends a waiting attempt without a job, so its agent work is lost (an inbox try is queued again).
+- 2026-10-28 23:46: **mv5244-a STOPPED.** Dung stopped the decode optimization work (relayed by the decode
+  session). Final state: 32 attempts, last 0032 neutral, incumbent 0028 = published checkpoint 04 = branch commit
+  65133c04. The work moves to the vllm-moreh integration and an A/B serving benchmark on g29 (the decode session).
+  Not done and waiting for Dung: the repro of checkpoint 04 against 03 on a quiet GPU (04 stays provisional until
+  then), and the separate-build A/A for the possible D8K lean (backlog). The run was never moved to 0db5eda; a
+  restart would use that commit.
