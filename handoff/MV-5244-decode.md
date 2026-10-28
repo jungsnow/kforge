@@ -226,3 +226,11 @@ museum card `museum/moreh-sparse-mla-decode`.
   - New host `mi300-9-g2-v030` (mi300-9 GPU 2, v0.30 overlay) in both hosts.toml files; same harness sha as
     mi300-8. A 4-GPU job took mi300-9 GPUs 0-3 at ~05:48Z (VRAM 0 -> 54 %, busy bursts to 84 %), so use it only after
     GPU 2 has stayed idle for ~15 min.
+- 2026-10-28 17:59: **checkpoint 04 published** (`ops/mv5244/checkpoints/04-row-table-merge-word-early-exit`,
+  a3355bd) = your run's checkpoint 02: the waived try 0028 (= 0025's kernel), +4.33 % in confirm. Per-run medians:
+  D100k trace 1.039x, D8K trace 1.058x; B1 / B16 1.04-1.06x; B256 1.02-1.03x; 14/14 checks. Its README lists the
+  five stacked changes and the T <= 3103 LDS limit (contract: T <= 256). It is provisional until a repro against
+  03 on a second quiet GPU; I'll run that on mi300-9 when a GPU there has stayed idle for 10 min.
+  - `kforge publish` takes `--name` (2cb4216): a try's idea starts with boilerplate, so the run checkpoint name
+    ("operator-re-submission-of") was not fit to publish.
+  - Possible lean on D8K (backlog): it is untested, and it cannot explain 04 (D100k alone +3.4 to +3.9 %).
