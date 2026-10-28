@@ -298,7 +298,8 @@ def parser() -> argparse.ArgumentParser:
         (("--note",), {"dest": "text", "default": "hand-written kernel"}),
         (("--waive-complexity",), {"dest": "waive", "default": None, "metavar": "REASON",
                                    "help": "judge without the per-line bar; the reason is kept in the ledger"}))
-    add("pause", cmd_flag("PAUSE", True), "finish the attempt in flight, then wait", "run")
+    add("pause", cmd_flag("PAUSE", True), "finish the attempt in flight, then wait (a busy-GPU retry waits too)",
+        "run")
     add("resume", cmd_flag("PAUSE", False), "continue a paused run", "run")
     add("stop", cmd_flag("STOP", True), "end the loop after the attempts in flight", "run")
     tool = ((("--run",), {"required": True}), (("--attempt",), {"required": True}))

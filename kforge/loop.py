@@ -161,6 +161,7 @@ class Loop:
         self.sched = threading.RLock()       # scheduling and promotion
         self.gpu = threading.Lock()          # one evaluation at a time per run (the node also flocks the GPU)
         self.busy_wait_s, self.busy_tries = 300, 12     # a GPU taken by someone else: up to an hour of retries
+        self.poll_s = POLL_S                 # run() sets it; waits inside an attempt poll STOP / PAUSE this often
         self.failures = 0                    # consecutive infrastructure failures, for the backoff
         self._good, self._warned = {}, {}
 
@@ -231,6 +232,10 @@ class Loop:
         pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself. `board` is the
         calibrated scoreboard of the incumbent `inc` holds (default: the run's current one)."""
         for attempt in range(1, self.busy_tries + 1):
+            if attempt > 1:
+                self.wait_while_paused(self.poll_s)       # a paused run sends no job, not even a retry
+                if self.stopped():
+                    return res
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
             with self.gpu:
@@ -240,7 +245,9 @@ class Loop:
             if res.get("status") not in BUSY or self.stopped() or attempt == self.busy_tries:
                 return res
             self.log(f"{tag}: {res['status']} ({str(res.get('reason'))[:160]}); retrying in {self.busy_wait_s} s")
-            time.sleep(self.busy_wait_s)
+            deadline = time.time() + self.busy_wait_s
+            while time.time() < deadline and not self.stopped() and not (self.dir / "PAUSE").exists():
+                time.sleep(min(self.poll_s, max(0.0, deadline - time.time())))
         return res
 
     def sanity(self, res: dict, pinned: bool = True, board: list | None = None) -> dict:
@@ -709,6 +716,7 @@ class Loop:
             time.sleep(min(poll_s, max(0.0, deadline - time.time())))
 
     def run(self, attempts: int | None = None, poll_s: float = POLL_S) -> None:
+        self.poll_s = poll_s
         pid = self.dir / "loop.pid"
         if pid.exists() and _alive(int(pid.read_text() or 0)):
             raise RuntimeError(f"a loop already runs for {self.dir.name} (pid {pid.read_text()})")

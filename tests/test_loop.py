@@ -207,6 +207,47 @@ def test_busy_gpu_retries_the_same_candidate_and_failures_back_off(kb):
     assert loop.failures == 2 and [r["verdict"] for r in loop.ledger.rows()[1:]] == ["inconclusive"] * 2
 
 
+def test_a_paused_run_submits_no_retry_to_a_busy_gpu(kb):
+    import threading
+    seen = {}
+
+    def busy_then_ok(job_id, mode, cand, inc, out_dir, cases, repeats):
+        n = seen.setdefault(mode, 0) + 1
+        seen[mode] = n
+        if mode == "explore" and n == 1:                   # busy: and the person pauses the run meanwhile
+            (loop.dir / "PAUSE").write_text("")
+
+            def resume():
+                seen["resumed"] = True
+                (loop.dir / "PAUSE").unlink()
+            threading.Timer(0.3, resume).start()
+            return {"status": "gpu_busy", "reason": "someone's job"}
+        if mode == "explore":
+            seen["retry_while_paused"] = not seen.get("resumed")
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    loop = make(kb, FakeAgent("// cost: 90\n"), submit=busy_then_ok)
+    loop.run(1, poll_s=0.01)
+    assert seen["explore"] == 2 and seen["retry_while_paused"] is False
+    assert loop.ledger.rows()[0]["verdict"] == "win"            # the attempt survives the pause
+
+
+def test_stop_during_the_busy_wait_ends_the_retries(kb):
+    seen = {"explore": 0}
+
+    def busy(job_id, mode, cand, inc, out_dir, cases, repeats):
+        if mode == "explore":
+            seen["explore"] += 1
+            (loop.dir / "STOP").write_text("")
+            return {"status": "gpu_busy", "reason": "someone's job"}
+        return fake_submit(job_id, mode, cand, inc, out_dir, cases, repeats)
+
+    loop = make(kb, FakeAgent("// cost: 90\n"), submit=busy)
+    loop.busy_wait_s = 0.05
+    loop.run(1, poll_s=0.01)
+    assert seen["explore"] == 1 and loop.ledger.rows()[0]["verdict"] == "inconclusive"
+
+
 def test_unreachable_host_spends_no_agent_call(kb):
     agent = FakeAgent("// cost: 90\n")
     loop = make(kb, agent)
