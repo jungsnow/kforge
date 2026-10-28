@@ -293,3 +293,6 @@ its own.
 - 2026-10-28 02:04: two more loop-side changes. The runs must agree on direction: all of 3 or 4 runs, all but one
   of 5 to 9 (52f47f8). The decode op now runs 5 explore and 7 confirm timings (486205f). This op keeps 3 / 5. No
   case's regress tolerance goes below the target noise (087fe9c); at this op's noise `max_regress` still decides.
+- 2026-10-28 13:03: dc76dea: a run that changes `host` in run.toml recalibrates by itself before its next
+  attempt. I stamped mv5243-a's scoreboard with `mi300-9`. The evaluator change since 16837b0 still needs one
+  `uv run kforge noise mv5243-a` before a restart.
