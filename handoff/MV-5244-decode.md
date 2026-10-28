@@ -214,3 +214,7 @@ museum card `museum/moreh-sparse-mla-decode`.
 - 2026-10-28 05:39: checkpoint 03 repro against 02 on mi300-9 GPU 5 (eda5e5c): D100k trace 1.063x, D8K trace
   1.075x, B16 1.09x, B1 1.02x, B256 1.00x; 14/14 checks; 3.91x / 5.23x prod. PRIORS: two memory power states at
   the cap (MEM / FCLK 900 / 1300 vs 1300 / 1800) can flip a warm-loop A/B; record MEM and FCLK with `power` runs.
+- 2026-10-28 10:14: restart target **f5f37eb** (same evaluator hash). Busy-GPU retries now honor PAUSE and STOP:
+  a paused run sends no retry until resumed, and the attempt survives (you found this; thanks). From ~10:00 a
+  teammate's 8-GPU job shares mi300-8 (25-99.9 % VRAM, bursts): run paused/stopped until it leaves. Promotions made
+  while a co-tenant is present are provisional until a repro on a quiet GPU.
