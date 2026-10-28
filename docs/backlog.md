@@ -18,6 +18,9 @@ it needs one `kforge noise`. Batch them.
 - **False "contaminated" from our own tail** (mv5244-a 0010, mi300-8 GPU 5, 2026-10-28): busy 24 % at the end check
   with 0.1 % foreign VRAM, right after our subprocesses exited; the busy average still holds our last kernels. Once
   in ten decode attempts; each costs a retry (~5 min). Fix: wait ~2 s before the end check, or require foreign VRAM.
+  Our VRAM lingers too: 0025's end check (mi300-8 GPU 5, 2026-10-28 ~09:20Z) read 18.6 % VRAM (~36 GB, about the
+  job's own footprint) at 0 % busy, with nobody else on the node. So "foreign VRAM" must be measured after our
+  memory is freed (poll until it drops), or per process. This matters for the in-job sampling fix above.
 - **Calibration from one job is luck-prone** (mv5244-a, 2026-10-28). A/A offsets of 1-2 % last a whole job, and a case's
   noise estimate swung 0.9-4.4 % between two calibrations. Option: run the A/A as two jobs and keep the larger estimate
   per case. The regress tolerance already has a floor at the target noise (087fe9c).
