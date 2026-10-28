@@ -1,0 +1,430 @@
+--- a/kernel.cu
++++ b/kernel.cu
+@@ -80,16 +80,23 @@
+   int tb, te;  // the unit's tiles [tb, te); empty when the row has fewer tiles than splits
+ };
+ 
+-// Finds unit `unit`; false once it is past the last (row, split). incl (T ints) and wsum (kWaves ints) are LDS
+-// scratch, free again on return. Unit 0 also writes row_off for the merge: each row's rank among the rows with keys
+-// (-1 for none) and S in row_off[T].
+-__device__ __forceinline__ bool find_unit(int unit, int T, const int* __restrict__ indptr, int* __restrict__ row_off,
+-                                          int* incl, int* wsum, int w, int lane, Unit& u) {
+-  // incl[t] = rows with keys among 0..t: a block-wide inclusive scan, kThreads rows per pass.
++// row_off[t] tells the merge where row t's partials are, in one load: its first unit (= split 0's record) << 6 | its
++// splits that hold tiles (1..kMaxSplits), or -1 for a row without keys.
++constexpr int kNsplitBits = 6;
++
++// Returns the number of (row, split) units and, if `unit` is below it, fills u. ranked (T records) and wsum (kWaves
++// ints) are LDS scratch, free again on return. Writes row_off for the merge: unit 0 the rows without keys, each row's
++// split 0 its own entry.
++__device__ __forceinline__ int find_unit(int unit, int T, const int* __restrict__ indptr, int* __restrict__ row_off,
++                                          i32x4* ranked, int* wsum, int w, int lane, Unit& u) {
++  // A block-wide scan over the rows, kThreads per pass: the r-th row with keys writes {t, start, n} to ranked[r], so
++  // a unit reads its row in one LDS load (no search, no second indptr round trip).
+   int run = 0;
+   for (int c0 = 0; c0 < T; c0 += kThreads) {
+     const int i = c0 + threadIdx.x;
+-    const int has = i < T && indptr[i + 1] > indptr[i] ? 1 : 0;
++    const int start = i < T ? indptr[i] : 0;
++    const int n = i < T ? indptr[i + 1] - start : 0;
++    const int has = n > 0 ? 1 : 0;
+     int x = has;
+ #pragma unroll
+     for (int d = 1; d < 64; d <<= 1) {
+@@ -100,32 +107,26 @@
+     __syncthreads();
+     int pre = run;
+     for (int j = 0; j < w; ++j) pre += wsum[j];
+-    if (i < T) {
+-      incl[i] = pre + x;
+-      if (unit == 0) row_off[i] = has ? pre + x - 1 : -1;
+-    }
++    if (has) ranked[pre + x - 1] = i32x4{i, start, n, 0};
++    else if (unit == 0 && i < T) row_off[i] = -1;
+     run += wsum[0] + wsum[1] + wsum[2] + wsum[3];
+     __syncthreads();
+   }
+   const int rows = run;
+   const int S = rows > 0 ? max(1, min(kMaxSplits, kTargetGroups / rows)) : 1;
+-  if (unit == 0 && threadIdx.x == 0) row_off[T] = S;
+-  if (unit >= rows * S) return false;
++  if (unit >= rows * S) return rows * S;
+   const int rank = unit / S, split = unit % S;
+-  int lo = 0, hi = T - 1;  // the row of this rank: smallest t with incl[t] > rank
+-  while (lo < hi) {
+-    const int mid = (lo + hi) >> 1;
+-    if (incl[mid] > rank) hi = mid; else lo = mid + 1;
+-  }
++  const i32x4 row = ranked[rank];
+   __syncthreads();
+-  u.t = lo;
+-  u.start = indptr[lo];
+-  u.n = indptr[lo + 1] - u.start;
++  u.t = __builtin_amdgcn_readfirstlane(row[0]);
++  u.start = __builtin_amdgcn_readfirstlane(row[1]);
++  u.n = __builtin_amdgcn_readfirstlane(row[2]);
+   u.tiles = (u.n + kTile - 1) / kTile;
+   const int per = (u.tiles + S - 1) / S;
+   u.tb = split * per;
+   u.te = min(u.tb + per, u.tiles);
+-  return true;
++  if (split == 0 && threadIdx.x == 0) row_off[u.t] = unit << kNsplitBits | (u.tiles + per - 1) / per;
++  return rows * S;
+ }
+ 
+ // ---- T < 96: 16 heads per wave for both QK and PV ---------------------------------------------------------------
+@@ -156,14 +157,14 @@
+   const int lane = threadIdx.x & 63, g = lane >> 4, c = lane & 15;
+   const int head = w * 16 + c;
+ 
+-  // Grid-stride over the units: with the usual grid each workgroup runs one; a smaller grid loops.
+-  for (int unit = first_unit;; unit += grid) {
++  // Grid-stride over the units: with the usual grid each workgroup runs one; a smaller grid loops. units is the unit
++  // count from the last scan, so a workgroup's last unit exits without another one.
++  for (int unit = first_unit, units = unit + 1; unit < units; unit += grid) {
+     Unit u;
+-    // The row prefix lives in LDS until the first tile store.
+-    if (!find_unit(unit, T, indptr, row_off, reinterpret_cast<int*>(lds),
+-                   reinterpret_cast<int*>(lds + kLdsBytes) - kWaves, w, lane, u))
+-      break;
+-    if (u.tb >= u.te) continue;  // more splits than tiles: the merge skips it
++    // The row table lives in LDS until the first tile store.
++    units = find_unit(unit, T, indptr, row_off, reinterpret_cast<i32x4*>(lds),
++                      reinterpret_cast<int*>(lds + kLdsBytes) - kWaves, w, lane, u);
++    if (unit >= units || u.tb >= u.te) continue;  // past the last unit, or more splits than tiles (the merge skips it)
+     const int t = u.t, start = u.start, n = u.n, tb = u.tb, te = u.te;
+     const bool full = tb == 0 && te == u.tiles;  // the unit is the whole row: it writes out, not a partial
+ 
+@@ -335,7 +336,7 @@
+             u32x2{f16x2(o[dt][0] * inv, o[dt][1] * inv), f16x2(o[dt][2] * inv, o[dt][3] * inv)};
+       if (g == 0) part_lse[rec] = m_run + log2f(l_sum);
+     }
+-    __syncthreads();  // the next unit's row prefix reuses the LDS
++    __syncthreads();  // the next unit's row table reuses the LDS
+   }
+ }
+ 
+@@ -346,8 +347,10 @@
+ // Also in: the next tile's K store under the last S MFMA pairs, one S chain, the key mask only in the unit's last
+ // tile, the scale folded into the max and the exp fma (checkpoints 01, 05, 06).
+ constexpr int kKBytes = kTile * kRowBytes;                        // one K tile
+-constexpr int kPvListOff = 2 * kKBytes;                           // 4 group lists of kSlotTiles row-id quads
+-constexpr int kPvPOff = kPvListOff + kWaves * kSlotTiles * 16;    // P^T + alpha records, double-buffered by tile parity
++// The loop's row-id reads run up to 2 kDepth - 2 tiles past the last pass, whose start is below kSlotTiles.
++constexpr int kListTiles = kSlotTiles + 2 * kDepth;
++constexpr int kPvListOff = 2 * kKBytes;                           // kListTiles x 4 group row-id quads
++constexpr int kPvPOff = kPvListOff + kListTiles * kWaves * 16;    // P^T + alpha records, double-buffered by tile parity
+ constexpr int kPvInvOff = kPvPOff + 2 * kWaves * 64 * 16;         // 1 / l per head for the epilogue
+ constexpr int kPvLdsBytes = kPvInvOff + kHeads * 4;
+ 
+@@ -364,14 +367,15 @@
+   const int lane = threadIdx.x & 63, g = lane >> 4, c = lane & 15;
+   const int head = w * 16 + c;
+ 
+-  for (int unit = first_unit;; unit += grid) {
++  for (int unit = first_unit, units = unit + 1; unit < units; unit += grid) {  // as in smla_decode_kernel
+     Unit u;
+-    if (!find_unit(unit, T, indptr, row_off, reinterpret_cast<int*>(lds),
+-                   reinterpret_cast<int*>(lds + kPvLdsBytes) - kWaves, w, lane, u))
+-      break;
+-    if (u.tb >= u.te) continue;  // more splits than tiles: the merge skips it
++    units = find_unit(unit, T, indptr, row_off, reinterpret_cast<i32x4*>(lds),
++                      reinterpret_cast<int*>(lds + kPvLdsBytes) - kWaves, w, lane, u);
++    if (unit >= units || u.tb >= u.te) continue;
+     const int t = u.t, start = u.start, n = u.n;
+-    const bool full = u.tb == 0 && u.te == u.tiles;    const int ntiles = u.te - u.tb;
++    const bool full = u.tb == 0 && u.te == u.tiles;
++    const int ntiles = u.te - u.tb;
++    const int loop_tiles = min(ntiles, kSlotTiles);  // a longer unit is poisoned below; keep its row-id reads in range
+     const int k_begin = u.tb * kTile;
+     const int k_end = min(u.te * kTile, n);
+ 
+@@ -382,19 +386,21 @@
+       for (int p = 0; p < 16; ++p) q_frag[p] = *reinterpret_cast<const u32x4*>(q_row + 32 * p);
+     }
+ 
+-    // Group lists: group 4 i + w of the unit = keys 4w..4w+3 of its tile i = entry i of list w. Wave w builds list
+-    // w: lane l holds entries l and 64 + l (keys past the row end repeat its last row and are masked; tiles past the
+-    // unit repeat entry 0 and are only loaded). Topk order.
++    // Row-id quads: quad 4 i + w = keys 4w..4w+3 of the unit's tile i (keys past the row end repeat its last row and
++    // are masked; tiles past the unit repeat tile 0 and are only loaded). Topk order. Wave w writes quads 4 i + w,
++    // lane l those of tiles l, 64 + l and (lanes < 2 kDepth) 128 + l. A tile's 4 quads are 64 contiguous bytes, so
++    // its read (lane (g, c) takes quad g) hits 16 distinct banks: no conflict.
+     {
+-      i32x4* own_list = reinterpret_cast<i32x4*>(lds + kPvListOff) + kSlotTiles * w;
+-#pragma unroll
+-      for (int half = 0; half < 2; ++half) {
+-        const int i = 64 * half + lane;
++      i32x4* quads = reinterpret_cast<i32x4*>(lds + kPvListOff) + w;
++#pragma unroll
++      for (int part = 0; part < 3; ++part) {
++        const int i = 64 * part + lane;
++        if (i >= kListTiles) break;
+         const int kb = k_begin + (i < ntiles ? i : 0) * kTile + 4 * w;
+         i32x4 rows;
+ #pragma unroll
+         for (int k = 0; k < 4; ++k) rows[k] = idx[start + min(kb + k, n - 1)];
+-        own_list[i] = rows;
++        quads[kWaves * i] = rows;
+       }
+     }
+ 
+@@ -403,10 +409,9 @@
+     // lanes of a head store 64 contiguous bytes in the epilogue and each 8 lanes of a K store still cover all 32 LDS
+     // banks.
+     const int chunk = 4 * (c & 3) + ((c >> 2) ^ (c & 2));
+-    const i32x4* lists = reinterpret_cast<const i32x4*>(lds + kPvListOff) + kSlotTiles * g;
++    const i32x4* group_quads = reinterpret_cast<const i32x4*>(lds + kPvListOff) + g;
+     const uint8_t* kv_lane = reinterpret_cast<const uint8_t*>(kv) + 256 * w + 16 * chunk;
+     u32x4 ring[kDepth][4];
+-    auto group_rows = [&](int i) { return lists[(i < ntiles ? i : 0) & (kSlotTiles - 1)]; };
+     auto load_tile = [&](const i32x4 rows, u32x4(&dst)[4]) {
+ #pragma unroll
+       for (int k = 0; k < 4; ++k)
+@@ -525,19 +530,21 @@
+ 
+     // Ring slot i % kDepth holds tile i until tile i - 1 has stored its K (S phase) and built its V^T operands (PV
+     // phase); LDS buffer i % 2 holds its K while computed.
+-    __syncthreads();  // the group lists
+-#pragma unroll
+-    for (int k = 0; k < kDepth; ++k) load_tile(group_rows(k), ring[k]);
++    __syncthreads();  // the row-id quads
++#pragma unroll
++    for (int k = 0; k < kDepth; ++k) load_tile(group_quads[kWaves * k], ring[k]);
+ #pragma unroll
+     for (int m = 0; m < 4; ++m) store_part(ring[0], 0, m), build_vt(ring[0], m, vt);
+-    load_tile(group_rows(kDepth), ring[0]);
++    load_tile(group_quads[kWaves * kDepth], ring[0]);
+     __syncthreads();
+-    for (int base = 0; base < ntiles; base += 2 * kDepth) {
++    for (int base = 0; base < loop_tiles; base += 2 * kDepth) {
++      // One address per pass: each step's row-id read adds an instruction offset (no clamp, no wrap).
++      const i32x4* pass_quads = group_quads + kWaves * base;
+ #pragma unroll
+       for (int step = 0; step < 2 * kDepth; ++step) {
+         const int i = base + step;
+         const int next_slot = (step + 1) % kDepth;  // ring slot of tile i + 1
+-        const i32x4 rows = group_rows(i + 1 + kDepth);
++        const i32x4 rows = pass_quads[kWaves * (step + 1 + kDepth)];
+         // The store of tile i + 1 is unconditional (no branch in the S phase): the other buffer is free since the
+         // last barrier, and after the unit's last tile nothing reads it.
+         if (i < ntiles) compute_tile(i, step & 1, ring[next_slot]);
+@@ -545,8 +552,8 @@
+       }
+     }
+ 
+-    // 1 / l of this wave's heads goes to every wave (each holds 128 dims of all heads). A unit longer than the group
+-    // lists read wrapped entries: poison it (NaN, also through the merge) rather than return finite wrong values.
++    // 1 / l of this wave's heads goes to every wave (each holds 128 dims of all heads). A unit longer than the row-id
++    // quads ran only its first kSlotTiles tiles: poison it (NaN, also through the merge) rather than return finite wrong values.
+     float l_sum = l_run + __shfl_xor(l_run, 16);
+     l_sum += __shfl_xor(l_sum, 32);
+     float* inv_lds = reinterpret_cast<float*>(lds + kPvInvOff);
+@@ -586,70 +593,135 @@
+       }
+       if (g == 0) part_lse[static_cast<int64_t>(unit) * kHeads + head] = m_run + log2f(l_sum);
+     }
+-    __syncthreads();  // the next unit's row prefix reuses the LDS
++    __syncthreads();  // the next unit's row table reuses the LDS
+   }
+ }
+ 
+ // ---- Merge ------------------------------------------------------------------------------------------------------
+ // A row split S ways gets out = sum_s 2^(lse_s - lse_max) O_s / sum_s 2^(lse_s - lse_max); rows without keys get
+-// zeros; unsplit rows were written by the main kernel. row_off[t] = rank among rows with keys (-1 = none),
+-// row_off[T] = S. Grid (T, 64 * 4 / kMergeItems): an item is one head's quarter of the 512 dims, 32 lanes each
+-// owning 4 dims, so even T = 1 spreads its 32 splits over 128 waves.
++// zeros; unsplit rows were written by the main kernel. row_off[t] (see kNsplitBits) is the only load before the
++// partials', so a workgroup makes two dependent memory round trips. Grid (T, 64 * 4 / (kMergeItems * Q)): an item is Q quarters (128 dims each) of one head, 32 lanes
++// each owning 4 dims per quarter. Q = 1 below kMergeWideT, so even T = 1 spreads its 32 splits over 128 waves. From
++// there Q = 4: T x 32 one-quarter workgroups would not all be resident at once (~1800 fit at 6 waves per SIMD), and
++// each round is a chain of dependent loads (that merge took 11 us of the 8K trace config's 141 us). With Q = 4 the
++// grid fits in one round.
+ constexpr int kMergeItems = 8;
+-
+-// Lane c0 owns split c0 (nsplit <= N <= kMaxSplits = 32). All N partial loads go out before the log-sum-exp
+-// reduction waits (split ids clamped to the last written one, weight 0 past nsplit), so an item costs about two
+-// memory round trips.
+-template <int N>
++constexpr int kMergeWideT = 64;
++
++typedef _Float16 f16x4_t __attribute__((ext_vector_type(4)));
++
++// Buffer loads: one VGPR offset for all N loads, the split in the (uniform) SGPR offset; 64-bit addresses cost two
++// VGPRs per split in flight (76 -> 64 VGPRs, 6 -> 8 waves per SIMD). The fp16 partials span < 2^25 bytes.
++__device__ __forceinline__ __amdgpu_buffer_rsrc_t part_rsrc(const uint16_t* part_o) {
++  return __builtin_amdgcn_make_buffer_rsrc(const_cast<uint16_t*>(part_o), 0, 0x7FFFFFFF, 0x00020000);
++}
++
++// 4 fp16 dims of split s at byte offset voff (+ 256 per quarter) of split 0's record.
++__device__ __forceinline__ f16x4_t load_split(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, int s) {
++  const int soff = __builtin_amdgcn_readfirstlane(s * kHeads * kDim * 2);
++  return __builtin_bit_cast(f16x4_t, __builtin_amdgcn_raw_buffer_load_b64(rsrc, voff, soff, 0));
++}
++
++// Lane c0 owns split c0 (nsplit <= kMaxSplits = 32): its weight 2^(lse - lse_max) (0 past nsplit), and wsum, the
++// sum over the item's 32 lanes.
++__device__ __forceinline__ float split_weight(float my_lse, int nsplit, int c0, float& wsum) {
++  float lmax = my_lse;
++#pragma unroll
++  for (int d = 16; d >= 1; d >>= 1) lmax = fmaxf(lmax, __shfl_xor(lmax, d, 32));
++  const float my_w = c0 < nsplit ? __builtin_amdgcn_exp2f(my_lse - lmax) : 0.f;
++  wsum = my_w;
++#pragma unroll
++  for (int d = 16; d >= 1; d >>= 1) wsum += __shfl_xor(wsum, d, 32);
++  return my_w;
++}
++
++// Merges an item whose splits fit N. All N x Q partial loads go out before the log-sum-exp reduction waits (split
++// ids clamped to the last written one, weight 0 past nsplit), so an item costs about two memory round trips.
++template <int N, int Q>
+ __device__ __forceinline__ void merge_item(const uint16_t* __restrict__ part_o, const float* __restrict__ part_lse,
+                                            int64_t rec0, int nsplit, int c0, int dim, u32x2* op) {
+-  typedef _Float16 f16x4_t __attribute__((ext_vector_type(4)));
+   const float my_lse = c0 < nsplit ? part_lse[rec0 + c0 * kHeads] : -INFINITY;
+-  f16x4_t v[N];  // 4 fp16 dims of each split
+-#pragma unroll
+-  for (int k = 0; k < N; ++k)
+-    v[k] = *reinterpret_cast<const f16x4_t*>(part_o + (rec0 + min(k, nsplit - 1) * kHeads) * kDim + dim);
+-  float lmax = my_lse;
+-#pragma unroll
+-  for (int d = 16; d >= 1; d >>= 1) lmax = fmaxf(lmax, __shfl_xor(lmax, d, 32));
+-  const float my_w = c0 < nsplit ? __builtin_amdgcn_exp2f(my_lse - lmax) : 0.f;
+-  float wsum = my_w;
+-#pragma unroll
+-  for (int d = 16; d >= 1; d >>= 1) wsum += __shfl_xor(wsum, d, 32);
+-  float4_t acc = {};
+-#pragma unroll
+-  for (int k = 0; k < N; ++k) acc += __shfl(my_w, k, 32) * __builtin_convertvector(v[k], float4_t);
+-  acc *= 1.f / wsum;
+-  *op = u32x2{bf16x2(acc[0], acc[1]), bf16x2(acc[2], acc[3])};
+-}
+-
+-__global__ __launch_bounds__(32 * kMergeItems) void smla_merge_kernel(const uint16_t* __restrict__ part_o,
++  const __amdgpu_buffer_rsrc_t rsrc = part_rsrc(part_o);
++  const uint32_t voff = static_cast<uint32_t>(rec0 * kDim + dim) * 2;
++  f16x4_t v[Q][N];  // 4 fp16 dims of each quarter of each split
++#pragma unroll
++  for (int q = 0; q < Q; ++q)
++#pragma unroll
++    for (int k = 0; k < N; ++k) v[q][k] = load_split(rsrc, voff + 256 * q, min(k, nsplit - 1));
++  float wsum;
++  const float my_w = split_weight(my_lse, nsplit, c0, wsum);
++#pragma unroll
++  for (int q = 0; q < Q; ++q) {
++    float4_t acc = {};
++#pragma unroll
++    for (int k = 0; k < N; ++k) acc += __shfl(my_w, k, 32) * __builtin_convertvector(v[q][k], float4_t);
++    acc *= 1.f / wsum;
++    op[32 * q] = u32x2{bf16x2(acc[0], acc[1]), bf16x2(acc[2], acc[3])};  // 128 dims further on
++  }
++}
++
++// Merges a Q-quarter item split more than 4 ways (a batch with few rows with keys) 4 splits at a time, so it needs
++// no more registers than merge_item<4, Q>; one memory round trip per 4 splits. The same fp32 sum order as merge_item.
++template <int Q>
++__device__ __forceinline__ void merge_item_by_4(const uint16_t* __restrict__ part_o,
++                                                const float* __restrict__ part_lse, int64_t rec0, int nsplit, int c0,
++                                                int dim, u32x2* op) {
++  float wsum;
++  const float my_w = split_weight(c0 < nsplit ? part_lse[rec0 + c0 * kHeads] : -INFINITY, nsplit, c0, wsum);
++  const __amdgpu_buffer_rsrc_t rsrc = part_rsrc(part_o);
++  const uint32_t voff = static_cast<uint32_t>(rec0 * kDim + dim) * 2;
++  float4_t acc[Q] = {};
++#pragma unroll 1
++  for (int k0 = 0; k0 < nsplit; k0 += 4) {
++    f16x4_t v[Q][4];
++#pragma unroll
++    for (int q = 0; q < Q; ++q)
++#pragma unroll
++      for (int k = 0; k < 4; ++k) v[q][k] = load_split(rsrc, voff + 256 * q, min(k0 + k, nsplit - 1));
++#pragma unroll
++    for (int q = 0; q < Q; ++q)
++#pragma unroll
++      for (int k = 0; k < 4; ++k) acc[q] += __shfl(my_w, k0 + k, 32) * __builtin_convertvector(v[q][k], float4_t);
++  }
++#pragma unroll
++  for (int q = 0; q < Q; ++q) {
++    acc[q] *= 1.f / wsum;
++    op[32 * q] = u32x2{bf16x2(acc[q][0], acc[q][1]), bf16x2(acc[q][2], acc[q][3])};
++  }
++}
++
++// Waves per SIMD, at which neither spills: Q = 1 holds up to 32 splits' loads at once; Q = 4 keeps its grid resident
++// in one round up to T = 256 (7 workgroups per CU), which the compiler's own choice (94 VGPRs) did not.
++template <int Q>
++__global__ __launch_bounds__(32 * kMergeItems, Q > 1 ? 7 : 5) void smla_merge_kernel(const uint16_t* __restrict__ part_o,
+                                                                       const float* __restrict__ part_lse,
+                                                                       const int* __restrict__ row_off,
+-                                                                      const int* __restrict__ indptr,
+-                                                                      uint16_t* __restrict__ out, int T) {
++                                                                      uint16_t* __restrict__ out) {
+   const int t = blockIdx.x;
+-  const int item = blockIdx.y * kMergeItems + (threadIdx.x >> 5);
+-  const int head = item >> 2;
++  const int quarter = (blockIdx.y * kMergeItems + (threadIdx.x >> 5)) * Q;  // the item's first quarter of all heads
++  const int head = quarter >> 2;
+   const int c0 = threadIdx.x & 31;
+-  const int dim = (item & 3) * 128 + 4 * c0;
+-  const int r = row_off[t], S = row_off[T];
++  const int dim = (quarter & 3) * 128 + 4 * c0;
++  const int splits = row_off[t];
+   u32x2* op = reinterpret_cast<u32x2*>(out + (static_cast<int64_t>(t) * kHeads + head) * kDim + dim);
+-  if (r < 0) {
+-    *op = u32x2{0, 0};
++  if (splits < 0) {
++#pragma unroll
++    for (int q = 0; q < Q; ++q) op[32 * q] = u32x2{0, 0};
+     return;
+   }
+-  const int tiles = (indptr[t + 1] - indptr[t] + kTile - 1) / kTile;
+-  const int per = (tiles + S - 1) / S;
+-  const int nsplit = (tiles + per - 1) / per;
+-  const int64_t rec0 = static_cast<int64_t>(r) * S * kHeads + head;  // split s of this head: rec0 + s * kHeads
++  const int nsplit = splits & ((1 << kNsplitBits) - 1);
++  // split s of this head: rec0 + s * kHeads
++  const int64_t rec0 = static_cast<int64_t>(splits >> kNsplitBits) * kHeads + head;
+   // nsplit is uniform over the workgroup (one row), so these branches do not diverge.
+   if (nsplit <= 1) return;  // one workgroup held the whole row and wrote it
+-  if (nsplit <= 2) merge_item<2>(part_o, part_lse, rec0, nsplit, c0, dim, op);  // S = 2: no repeated loads
+-  else if (nsplit <= 4) merge_item<4>(part_o, part_lse, rec0, nsplit, c0, dim, op);
+-  else if (nsplit <= 8) merge_item<8>(part_o, part_lse, rec0, nsplit, c0, dim, op);
+-  else if (nsplit <= 16) merge_item<16>(part_o, part_lse, rec0, nsplit, c0, dim, op);
+-  else merge_item<kMaxSplits>(part_o, part_lse, rec0, nsplit, c0, dim, op);
++  if (nsplit <= 2) merge_item<2, Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);  // S = 2: no repeated loads
++  else if (nsplit <= 4) merge_item<4, Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);
++  // Whole-head items keep the registers (and occupancy) of the S <= 4 path; merged at once, 32 splits x 4 quarters
++  // took 98-138 VGPRs however the quarters were laid out.
++  else if (Q > 1) merge_item_by_4<Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);
++  else if (nsplit <= 8) merge_item<8, Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);
++  else if (nsplit <= 16) merge_item<16, Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);
++  else merge_item<kMaxSplits, Q>(part_o, part_lse, rec0, nsplit, c0, dim, op);
+ }
+ 
+ }  // namespace
+@@ -688,7 +760,7 @@
+   const hipStream_t stream = at::cuda::getCurrentCUDAStream();
+   const float scale_log2 = static_cast<float>(scale * M_LOG2E);
+   auto launch = [&](auto kernel, int lds_bytes) {
+-    TORCH_CHECK(4 * (T + kWaves) <= lds_bytes, "T too large for the in-LDS row prefix");
++    TORCH_CHECK(16 * T + 4 * kWaves <= lds_bytes, "T too large for the in-LDS row table");
+     hipLaunchKernelGGL(kernel, dim3(P), dim3(kThreads), 0, stream,
+                        reinterpret_cast<const uint16_t*>(q.data_ptr()), reinterpret_cast<const uint16_t*>(kv.data_ptr()),
+                        static_cast<uint32_t>(kv.stride(0) * 2), idx.data_ptr<int>(), indptr.data_ptr<int>(),
+@@ -697,9 +769,13 @@
+   };
+   if (T < 96) launch(smla_decode_kernel, kLdsBytes);
+   else launch(smla_decode_pv_split_kernel, kPvLdsBytes);
+-  hipLaunchKernelGGL(smla_merge_kernel, dim3(T, kHeads * 4 / kMergeItems), dim3(32 * kMergeItems), 0, stream,
+-                     reinterpret_cast<const uint16_t*>(part_o.data_ptr()), part_lse.data_ptr<float>(), row_off.data_ptr<int>(),
+-                     indptr.data_ptr<int>(), reinterpret_cast<uint16_t*>(out.data_ptr()), T);
++  auto launch_merge = [&](auto kernel, int quarters_per_item) {
++    hipLaunchKernelGGL(kernel, dim3(T, kHeads * 4 / (kMergeItems * quarters_per_item)), dim3(32 * kMergeItems), 0,
++                       stream, reinterpret_cast<const uint16_t*>(part_o.data_ptr()), part_lse.data_ptr<float>(),
++                       row_off.data_ptr<int>(), reinterpret_cast<uint16_t*>(out.data_ptr()));
++  };
++  if (T < kMergeWideT) launch_merge(smla_merge_kernel<1>, 1);
++  else launch_merge(smla_merge_kernel<4>, 4);
+ }
+ 
+ // kforge's binding.cpp defines the module: run(q, kv, indices, indptr, out, scale) calls decode() above with a
