@@ -218,3 +218,11 @@ museum card `museum/moreh-sparse-mla-decode`.
   a paused run sends no retry until resumed, and the attempt survives (you found this; thanks). From ~10:00 a
   teammate's 8-GPU job shares mi300-8 (25-99.9 % VRAM, bursts): run paused/stopped until it leaves. Promotions made
   while a co-tenant is present are provisional until a repro on a quiet GPU.
+- 2026-10-28 13:03: restart target **dc76dea** (same evaluator hash; includes f5f37eb). A run that changes
+  hosts now recalibrates by itself. To move mv5244-a, set `host` in `runs/mv5244-a/run.toml` and restart. The loop
+  sees that the scoreboard came from another host and runs the A/A (~10 min) before its next attempt. A job judged
+  against a scoreboard from another host is refused as inconclusive (infra) and is never buried. I stamped your
+  current scoreboard with `mi300-8-g5`, so a restart there does not recalibrate.
+  - New host `mi300-9-g2-v030` (mi300-9 GPU 2, v0.30 overlay) in both hosts.toml files; same harness sha as
+    mi300-8. A 4-GPU job took mi300-9 GPUs 0-3 at ~05:48Z (VRAM 0 -> 54 %, busy bursts to 84 %), so use it only after
+    GPU 2 has stayed idle for ~15 min.
