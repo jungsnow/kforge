@@ -9,6 +9,10 @@ it needs one `kforge noise`. Batch them.
   inside the job is not. A `power` job at P8K reported `ok` with its baseline 14 % slow; the co-tenant's VRAM rise
   (59 -> 90 %, GPUs 0-3 at 100 %) was first seen at the next job's start. Fix: sample busy % and VRAM during the job
   (a thread in `kforge.node.job`) and mark the job `contaminated` on any foreign activity.
+- **Our jobs can squeeze a co-tenant that is still growing** (mi300-8, 2026-10-28 ~10:00). A teammate's job swung
+  between 25 % and 99.9 % VRAM on every GPU. The start gate admits us at >= 40 GB free, and then their allocation can
+  fail against our 10-30 GB. Fix: admit a job only after foreign VRAM has held steady for a few minutes (a stability
+  window), and stop retrying a GPU whose foreign VRAM keeps changing. Until then, pause runs on such a node.
 - **False "contaminated" from our own tail** (mv5244-a 0010, mi300-8 GPU 5, 2026-10-28): busy 24 % at the end check
   with 0.1 % foreign VRAM, right after our subprocesses exited; the busy average still holds our last kernels. Once
   in ten decode attempts; each costs a retry (~5 min). Fix: wait ~2 s before the end check, or require foreign VRAM.
