@@ -248,6 +248,71 @@ def test_stop_during_the_busy_wait_ends_the_retries(kb):
     assert seen["explore"] == 1 and loop.ledger.rows()[0]["verdict"] == "inconclusive"
 
 
+def pause_for(loop, seconds):
+    (loop.dir / "PAUSE").touch()
+    threading.Timer(seconds, (loop.dir / "PAUSE").unlink).start()
+
+
+def test_a_pause_set_while_waiting_for_the_host_holds_the_next_attempt(kb):
+    """mv5244-a, 2026-10-28: the worker waited for the host from 20:06, PAUSE came at 23:11, and when the host came
+    back at 23:26 an agent call started on the paused run."""
+    paused_at_call = []
+
+    class Records(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            paused_at_call.append((loop.dir / "PAUSE").exists())
+            return super().__call__(adir, cfg, ro_dirs)
+
+    def host_back_while_paused():
+        if not (loop.dir / "pause-done").exists():
+            (loop.dir / "pause-done").touch()
+            pause_for(loop, 0.1)
+        return True
+
+    loop = make(kb, Records("// cost: 90\n"))
+    loop.reachable = host_back_while_paused
+    loop.run(1, poll_s=0.001)
+    assert paused_at_call == [False]
+
+
+def test_a_paused_run_sends_no_job_even_for_the_attempt_in_flight(kb):
+    paused_at_send = []
+
+    def submit(*a):
+        paused_at_send.append((kb / "runs" / "r1" / "PAUSE").exists())
+        return fake_submit(*a)
+
+    class PausedMeanwhile(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            pause_for(loop, 0.1)                         # the person pauses while the agent works
+            return super().__call__(adir, cfg, ro_dirs)
+
+    loop = make(kb, PausedMeanwhile("// cost: 90\n"), submit=submit)
+    paused_at_send.clear()                               # the calibration's job
+    loop.run(1, poll_s=0.001)
+    assert paused_at_send == [False, False] and loop.ledger.rows()[0]["verdict"] == "win"
+
+
+def test_a_run_stopped_while_paused_sends_nothing_more(kb):
+    sent = []
+
+    def submit(*a):
+        sent.append(a[1])
+        return fake_submit(*a)
+
+    class PausedThenStopped(FakeAgent):
+        def __call__(self, adir, cfg, ro_dirs):
+            (loop.dir / "PAUSE").touch()
+            (loop.dir / "STOP").touch()
+            return super().__call__(adir, cfg, ro_dirs)
+
+    loop = make(kb, PausedThenStopped("// cost: 90\n"), submit=submit)
+    sent.clear()
+    loop.run(1, poll_s=0.001)
+    row = loop.ledger.rows()[0]
+    assert sent == [] and row["verdict"] == "inconclusive" and row["infra"]
+
+
 def test_unreachable_host_spends_no_agent_call(kb):
     agent = FakeAgent("// cost: 90\n")
     loop = make(kb, agent)

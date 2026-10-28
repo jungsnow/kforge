@@ -174,7 +174,7 @@ Any of these makes kforge a failure, even if it runs:
 | `kforge idea RUN "…"` | one attempt in the human beam, next in line |
 | `kforge note RUN "…"` | shown in every later prompt |
 | `kforge try RUN file.cu` | evaluated like an attempt, with source = human |
-| `kforge pause RUN` / `resume RUN` | the loop finishes the attempt in flight, then waits |
+| `kforge pause RUN` / `resume RUN` | no GPU job is sent and no attempt starts until resume; an agent working now finishes, and its kernel waits |
 | edit `runs/RUN/run.toml` | beams, weights and the objective are re-read before every attempt; a new `host` is calibrated before the next attempt |
 | `kforge advise RUN` | a stronger model reads the run and proposes new beams; a person adds them |
 

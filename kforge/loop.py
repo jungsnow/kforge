@@ -232,10 +232,11 @@ class Loop:
         pinned=False is for calibration, which re-pins the evaluator and the incumbent's times itself. `board` is the
         calibrated scoreboard of the incumbent `inc` holds (default: the run's current one)."""
         for attempt in range(1, self.busy_tries + 1):
-            if attempt > 1:
-                self.wait_while_paused(self.poll_s)       # a paused run sends no job, not even a retry
-                if self.stopped():
-                    return res
+            self.wait_while_paused(self.poll_s)           # a paused run sends no job; the attempt waits for resume
+            if (self.dir / "PAUSE").exists():             # stopped while paused: send nothing more
+                return {"status": "error", "reason": "the run was stopped while paused; no job sent"}
+            if attempt > 1 and self.stopped():
+                return res
             out = (cand if mode != "noise" else self.dir) / "eval" / f"{mode}-{tag}-{attempt}"
             job_id = f"{self.dir.name}-{tag}-{mode}-{attempt}-{datetime.now().strftime('%H%M%S')}"
             host = self.cfg.host                  # stamped on the result: noise and times belong to one GPU
@@ -720,6 +721,14 @@ class Loop:
         if said and not self.stopped():
             self.log("GPU host ready again")
 
+    def wait_until_ready(self, poll_s: float = POLL_S) -> None:
+        """Not paused and the host ready, both at once: PAUSE can be set while the loop waits for the host."""
+        while not self.stopped():
+            self.wait_while_paused(poll_s)
+            self.wait_for_host(poll_s)
+            if not (self.dir / "PAUSE").exists():
+                return
+
     def backoff(self, row: dict, poll_s: float = POLL_S) -> None:
         """After infrastructure failures in a row (API outage, host or harness trouble), wait 1, 2, 4 ... up to 30
         minutes. A kernel that fails, or an agent out of budget, is not an outage."""
@@ -755,8 +764,7 @@ class Loop:
             def worker():
                 while not self.stopped() and take():
                     try:
-                        self.wait_while_paused(poll_s)
-                        self.wait_for_host(poll_s)
+                        self.wait_until_ready(poll_s)
                         if self.stopped():
                             return
                         self.ensure_calibrated()             # run.toml may name another host by now
