@@ -96,6 +96,18 @@ def test_report_and_publish(kb):
     assert "run_optest.py" not in readme                  # the demo op has no standalone runner
 
 
+def test_publish_takes_a_name(kb):
+    """A run checkpoint is named after its idea's first words; a try's idea can start with boilerplate."""
+    run = kb / "runs" / "r1"
+    init_run(kb, run, RunCfg(name="r1", op="demo", host="local", beams=[Beam("exploit", "exploit")]))
+    ck = run / "checkpoints" / "02-operator-re-submission-of"
+    ck.mkdir(parents=True)
+    (ck / "kernel.cu").write_text("// cost: 90\n__global__ void k() {}\n")
+    dest = publish.publish(kb, run, ck.name, name="Row table, early exit")
+    assert dest.name == "01-row-table-early-exit"
+    assert (dest / "README.md").read_text().startswith("# 01-row-table-early-exit\n")
+
+
 def test_standalone_line_follows_the_op():
     assert publish.phase_of(["sparse-mla", "decode"]) == "decode"
     assert publish.phase_of(["sparse-mla", "prefill"]) == "prefill"

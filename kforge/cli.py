@@ -208,7 +208,7 @@ def cmd_report(a):
 
 
 def cmd_publish(a):
-    print(publish.publish(REPO, run_dir(a.run), a.checkpoint))
+    print(publish.publish(REPO, run_dir(a.run), a.checkpoint, a.name))
 
 
 def cmd_repro(a):
@@ -322,7 +322,8 @@ def parser() -> argparse.ArgumentParser:
         (("--op",), {"action": "append"}))
     add("report", cmd_report, "write runs/RUN/report.md (scoreboard, promotions, predictions vs results)", "run")
     add("publish", cmd_publish, "copy a run checkpoint into ops/<op>/checkpoints with README, diff, repro.sh", "run",
-        "checkpoint")
+        "checkpoint", (("--name",), {"default": None, "help": "words for the published name (default: the run "
+                                                              "checkpoint's)"}))
     add("repro", cmd_repro, "re-measure a checkpoint (confirm stage) against its predecessor", "checkpoint",
         (("--host",), {"required": True}), (("--against",), {"default": None}),
         (("--repeats",), {"type": int, "default": None, "help": "default: the op's confirm_repeats"}))

@@ -33,8 +33,9 @@ def standalone(op: Op, rel: Path) -> str:
             f"-- --mode time --phase {phase_of(op.tags)} --window trace --candidates ckpt,vllm_ragged_kernel`.\n")
 
 
-def publish(repo: Path, run_dir: Path, ckpt: str) -> Path:
-    """runs/<run>/checkpoints/<ckpt> -> ops/<op>/checkpoints/<NN>-<slug> with README, diff and repro.sh."""
+def publish(repo: Path, run_dir: Path, ckpt: str, name: str | None = None) -> Path:
+    """runs/<run>/checkpoints/<ckpt> -> ops/<op>/checkpoints/<NN>-<slug> with README, diff and repro.sh. The slug is
+    the run checkpoint's unless `name` gives one."""
     cfg = load_run(run_dir)
     op = load_op(repo, cfg.op)
     src = Path(run_dir) / "checkpoints" / ckpt
@@ -42,7 +43,7 @@ def publish(repo: Path, run_dir: Path, ckpt: str) -> Path:
         raise FileNotFoundError(src)
     existing = sorted(p for p in (op.root / "checkpoints").iterdir() if re.match(r"\d\d-", p.name))
     prev = existing[-1]
-    name = f"{int(prev.name[:2]) + 1:02d}-{slug(ckpt[3:] if re.match(r'\d\d-', ckpt) else ckpt)}"
+    name = f"{int(prev.name[:2]) + 1:02d}-{slug(name or (ckpt[3:] if re.match(r'\d\d-', ckpt) else ckpt))}"
     dest = op.root / "checkpoints" / name
     dest.mkdir()
     for f in op.editable:
