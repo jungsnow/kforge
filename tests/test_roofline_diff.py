@@ -25,8 +25,8 @@ def one_wave(texts, times, stages, waits):
 
 
 CHAIN_LAU, CHAIN_TL = one_wave(
-    ["s_load_dwordx2 s[4:5], s[0:1], 0x0", "v_mov_b32 v6, s4", "global_load_dword v2, v[6:7], off", "s_waitcnt vmcnt(0)",
-     "v_add_u32 v8, v2, v9", "global_load_dwordx4 v[10:13], v[8:9], off", "s_waitcnt vmcnt(0)",
+    ["s_load_dwordx2 s[4:5], s[0:1], 0x0", "v_mov_b32 v6, s4", "global_load_dword v2, v[6:7], off",
+     "s_waitcnt vmcnt(0)", "v_add_u32 v8, v2, v9", "global_load_dwordx4 v[10:13], v[8:9], off", "s_waitcnt vmcnt(0)",
      "v_mfma_f32_16x16x32_bf16 v[20:23], v[10:13], v[14:17], 0"],
     [(0, 4), (4, 4), (8, 4), (12, 388), (404, 4), (500, 4), (504, 800), (1304, 16)],
     ["args", "args", "routing", "routing", "weights", "weights", "weights", "mfma"], {3: (2,), 6: (5,)})
