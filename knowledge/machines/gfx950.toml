@@ -38,7 +38,7 @@ name = "issue_lds"
 value = 4
 unit = "cycles"
 kind = "cycles"
-means = "issue cost of one LDS instruction (bound only; the replay charges lds_read / lds_write)"
+means = "issue cost of one LDS instruction (the wave issues again after it; the data comes lds_read / lds_write later)"
 source = "notes: gfx950-small-kernel-cost-model (4 cycles per instruction)"
 date = "2026-11-11"
 
@@ -71,20 +71,20 @@ date = "2026-11-11"
 
 [[param]]
 name = "lds_read"
-value = 67
-unit = "cycles"
+value = [60, 67, 74]
+unit = "cycles by waves in the workgroup (1, up to 4, more)"
 kind = "cycles"
-means = "one LDS read of 16 B per lane, the unit's LDS port busy for it"
-source = "notes: gfx950-small-kernel-cost-model (60-74 cycles, midpoint)"
+means = "latency of one LDS read of 16 B per lane, by the waves of the workgroup that use LDS"
+source = "notes: gfx950-small-kernel-cost-model (read 60-74 over 1-8 waves; write 37 / 55 / 104 at 1 / 4 / 8 waves)"
 date = "2026-11-11"
 
 [[param]]
 name = "lds_write"
-value = 37
-unit = "cycles"
+value = [37, 55, 104]
+unit = "cycles by waves in the workgroup (1, up to 4, more)"
 kind = "cycles"
-means = "one LDS write, one wave in the workgroup"
-source = "notes: gfx950-small-kernel-cost-model (37 / 55 / 104 cycles at 1 / 4 / 8 waves)"
+means = "latency of one LDS write, by the waves of the workgroup that use LDS"
+source = "notes: gfx950-small-kernel-cost-model (read 60-74 over 1-8 waves; write 37 / 55 / 104 at 1 / 4 / 8 waves)"
 date = "2026-11-11"
 
 [[param]]

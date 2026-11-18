@@ -67,10 +67,43 @@ def test_barriers_of_a_bad_group_are_not_replayed():          # Review Focus 3
     assert predict(tl, lau, MODEL).end[0][-1] == 4
 
 
-def test_lds_port_is_shared_by_the_unit():
-    p = predict(*prog(["ds_read_b128 v[70:73], v41"], waves=[(0, 0), (1, 0)]), MODEL)
-    assert sorted(x[0] for x in p.end) == [60, 120]
-    assert sorted(s["stalled_at_issue"] for s in p.wait_split) == [0, 60]
+READ = "ds_read_b128 v[70:73], v41"
+
+
+def _groups(tl, groups):
+    tl.groups = [list(g) for g in groups]
+    for g, members in enumerate(groups):
+        for i in members:
+            tl.waves[i].group = g
+    return tl
+
+
+def test_lds_operations_of_different_workgroups_do_not_wait_for_each_other():
+    tl, lau = prog([READ], waves=[(0, 0), (1, 0)])
+    p = predict(_groups(tl, [[0], [1]]), lau, MODEL)
+    assert p.end == [[4], [4]] and p.done == [[64], [64]]
+    assert [s["stalled_at_issue"] for s in p.wait_split] == [0, 0]
+
+
+def test_lds_operations_of_one_wave_complete_one_latency_apart():
+    p = predict(*prog([READ, READ, "s_waitcnt lgkmcnt(0)"], waits={2: [0, 1]}), MODEL)
+    assert p.done[0][:2] == [64, 124] and p.end[0] == [4, 8, 124]
+
+
+def test_lds_latency_grows_with_the_waves_of_the_workgroup_that_use_lds():
+    m = MODEL.replace(lds_read=(60, 67, 74))
+    p = predict(*prog([READ], waves=[(s, 0) for s in range(4)]), m)       # one workgroup of 4 waves
+    assert [d[0] - e[0] for d, e in zip(p.done, p.end)] == [67] * 4
+    tl, lau = prog([READ], waves=[(s % 4, s // 4) for s in range(8)])
+    p = predict(_groups(tl, [range(8)]), lau, m)                               # a workgroup of 8 waves
+    assert [d[0] - e[0] for d, e in zip(p.done, p.end)] == [74] * 8
+    tl, lau = prog([[READ], ["v_add_f32 v1, v2, v3"]], waves=[(0, 0), (1, 0)])
+    assert predict(tl, lau, m).done[0][0] - 4 == 60     # its partner uses no LDS: one wave uses LDS
+
+
+def test_a_free_lds_operation_costs_nothing_and_leaves_the_chain_alone():
+    p = predict(*prog([READ, READ], stages=["x", None]), MODEL, free=frozenset({"x"}))
+    assert p.end[0] == [0, 4] and p.done[0] == [0, 64]
 
 
 def test_mfma_costs_its_chain_time():
@@ -91,6 +124,14 @@ def test_bounds_are_free_of_dependencies():
     tl, lau = prog([LOAD] * 4 + ["ds_read_b128 v[70:73], v41"] * 2 + [MFMA])
     b = bounds(tl, lau, MODEL, tl.batches[0])
     assert b == {"memory": 4.0, "lds": 120.0, "mfma": 20.0, "issue": 28.0} and tuple(b) == RESOURCES
+
+
+def test_the_lds_bound_is_the_busiest_wave_at_the_one_wave_latency():
+    m = MODEL.replace(lds_read=(60, 67, 74))
+    tl, lau = prog([READ, READ])
+    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 120.0
+    tl, lau = prog([[READ] * 2, [READ] * 3], waves=[(0, 0), (1, 0)])
+    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 180.0
 
 
 def test_bounds_take_the_busiest_simd_and_skip_hot_bytes():

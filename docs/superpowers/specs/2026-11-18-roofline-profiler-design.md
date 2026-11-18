@@ -243,7 +243,8 @@ The model is of one compute unit:
   dirty lines, and near-zero cost for a `hot` load;
 - the unit's byte rate is the smaller of its rate alone and its fair share of the chip stream; the share is one
   number per launch, computed from the launch's grid and bytes and shown on the page;
-- an LDS port shared by the unit;
+- LDS operations of one wave complete one latency apart, and the latency grows with the number of waves of the
+  workgroup that use LDS;
 - one matrix unit per SIMD with the measured VALU overlap rule;
 - `s_waitcnt` ends when the instructions it waits for have completed; a barrier ends when every wave of the
   workgroup has reached it.

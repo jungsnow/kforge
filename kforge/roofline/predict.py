@@ -3,9 +3,10 @@ bounds of the same streams.
 
 The replay keeps every dependency the trace shows (waits, barriers, the load window, in-order returns) and issues each
 wave's instructions in their recorded order; it does not use the trace's times except each wave's begin. It follows
-the recorded control flow: a loop that polled N times in the trace polls N times here. Shared resources (the memory
-stream, the LDS port) belong to one compute unit, so each batch (overlapping waves of one shader engine) is replayed
-on its own, from time zero at its earliest begin."""
+the recorded control flow: a loop that polled N times in the trace polls N times here. The memory stream belongs to one
+compute unit, so each batch (overlapping waves of one shader engine) is replayed on its own, from time zero at its
+earliest begin. LDS operations of one wave complete one latency apart; the latency grows with the number of waves of
+the workgroup that use LDS (1, up to 4, more)."""
 from __future__ import annotations
 
 import heapq
@@ -43,7 +44,7 @@ class Costs:
         self.issue = {r: model.cycles(f"issue_{r}", cpu) for r in rows}
         self.issue["mfma"] = self.issue["alu"]
         self.mfma = model.cycles("mfma", cpu)
-        self.lds = {"load": model.cycles("lds_read", cpu), "store": model.cycles("lds_write", cpu)}
+        self.lds = {"load": _table(model.cycles("lds_read", cpu)), "store": _table(model.cycles("lds_write", cpu))}
         v = model.value("simd_share")
         self.share = tuple(v) if isinstance(v, (tuple, list)) else (v,)
         self.window = int(model.value("load_window"))
@@ -65,6 +66,27 @@ class Costs:
             text = self.code[c].text
             self._facts[c] = (mem_kind(text), bytes_moved(text), text.startswith(("s_load", "s_buffer_load")))
         return self._facts[c]
+
+
+def _table(v) -> tuple:
+    """An LDS latency by waves of the workgroup that use LDS (1, 2-4, more): a scalar is the same at every count."""
+    v = tuple(v) if isinstance(v, (tuple, list)) else (v,)
+    return (v + (v[-1],) * 3)[:3]
+
+
+def _lds_index(tl: Timeline, batch: list[int]) -> dict[int, int]:
+    """Per wave of the batch: 0, 1 or 2 by the waves of its workgroup in the batch that execute an LDS instruction
+    (1, 2 to 4, more). A wave with no workgroup uses 0."""
+    users: Counter = Counter()
+    for i in batch:
+        lab = tl.waves[i]
+        if lab.group >= 0 and "lds" in lab.rows:
+            users[lab.group] += 1
+    out = {}
+    for i in batch:
+        n = users[tl.waves[i].group] if tl.waves[i].group >= 0 else 1
+        out[i] = 0 if n <= 1 else 1 if n <= 4 else 2
+    return out
 
 
 def _simd_counts(tl: Timeline, batch: list[int]) -> Counter:
@@ -99,10 +121,12 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
     pos = dict.fromkeys(batch, 0)
     inflight = {i: deque() for i in batch}
     prev_done = dict.fromkeys(batch, None)
+    prev_lds = dict.fromkeys(batch, None)
+    lds_at = _lds_index(tl, batch)
     first_cold = dict.fromkeys(batch, True)
     nbar = dict.fromkeys(batch, 0)
     arrived: dict[tuple[int, int], list[tuple[int, float]]] = {}
-    unit = {"stream": 0.0, "lds": 0.0}
+    unit = {"stream": 0.0}
     heap = [(float(tl.waves[i].wave.begin - t0), i) for i in batch]
     heapq.heapify(heap)
     blocked: set[int] = set()
@@ -173,11 +197,11 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                     d = max(d, prev_done[i] + cs.gap)
                 prev_done[i] = d
                 q.append(d)
-        elif row == "lds":
-            kind = cs.facts(c)[0]
-            s = max(t, unit["lds"])
-            fin = d = s + cs.lds["store" if kind == "store" else "load"]
-            unit["lds"] = fin
+        elif row == "lds":                   # the wave goes on; its LDS results come back one latency apart
+            lat = cs.lds["store" if cs.facts(c)[0] == "store" else "load"][lds_at[i]]
+            fin = s + cs.issue["lds"] * f
+            d = (fin if prev_lds[i] is None else max(fin, prev_lds[i])) + lat
+            prev_lds[i] = d
         elif row == "mfma":
             fin = d = s + cs.mfma * f
         elif row == "wait":
@@ -196,15 +220,16 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
 
 def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: float = 1.0) -> dict[str, float]:
     """Each resource's busy time for the waves of one batch, with no dependency: cold bytes (stores counted
-    dirty_line_factor times) over the unit's rate; LDS operations at their cost; MFMA and issue per SIMD, the
-    busiest SIMD."""
+    dirty_line_factor times) over the unit's rate; LDS: the wave with the most LDS latency at the one-wave cost; MFMA
+    and issue per SIMD, the busiest SIMD."""
     return demand(tl, Costs(launch, model, share), batch)
 
 
 def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, float]:
     """`bounds` over the events for which pick(wave index, event index) is true (all when pick is None)."""
     counts = _simd_counts(tl, batch)
-    mem = lds = 0.0
+    mem = 0.0
+    lds: Counter = Counter()
     mfma: Counter = Counter()
     issue: Counter = Counter()
     for i in batch:
@@ -221,11 +246,11 @@ def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, fl
                 elif tl.mem.get(lab.stages[e] or "") != "hot":
                     mem += nbytes
             elif row == "lds":
-                lds += cs.lds["store" if kind == "store" else "load"]
+                lds[i] += cs.lds["store" if kind == "store" else "load"][0]
             if row == "mfma":
                 mfma[simd] += cs.mfma * f
             issue[simd] += cs.issue.get(row, cs.issue["alu"]) * f
-    return {"memory": mem / cs.rate, "lds": lds, "mfma": max(mfma.values(), default=0.0),
+    return {"memory": mem / cs.rate, "lds": max(lds.values(), default=0.0), "mfma": max(mfma.values(), default=0.0),
             "issue": max(issue.values(), default=0.0)}
 
 

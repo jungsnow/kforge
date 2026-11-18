@@ -22,6 +22,7 @@ def test_shipped_model_has_every_parameter_the_predictor_reads():
         "mfma", "lds_read", "lds_write", "simd_share", "load_window", "first_load_ns", "load_latency_ns",
         "load_gap_ns", "hot_load_ns", "unit_bytes_per_us", "chip_bytes_per_us", "dirty_line_factor", "launch_ns"}
     assert names <= set(m.params) and m.params["simd_share"].value == (1.0, 1.47)
+    assert m.params["lds_read"].value == (60, 67, 74) and m.params["lds_write"].value == (37, 55, 104)
     assert [p.name for p in m.params.values() if p.from_target] == ["dirty_line_factor"]
     assert {p.kind for p in m.params.values()} == {"cycles", "time"}
 

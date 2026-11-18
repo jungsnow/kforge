@@ -520,8 +520,8 @@ def test_lds_link_crosses_a_barrier(tmp_path):
   |---|---|---|---|
   | `issue_alu`, `issue_control`, `issue_memory`, `issue_lds`, `issue_wait`, `issue_barrier` | 4 | cycles | cycles |
   | `mfma` | 19 | cycles | cycles |
-  | `lds_read` | 67 | cycles | cycles |
-  | `lds_write` | 37 | cycles | cycles |
+  | `lds_read` | [60, 67, 74] | cycles by waves in the workgroup (1, up to 4, more) | cycles |
+  | `lds_write` | [37, 55, 104] | cycles by waves in the workgroup (1, up to 4, more) | cycles |
   | `simd_share` | [1.0, 1.47] | factor by waves on one SIMD | cycles |
   | `load_window` | 8 | loads in flight per wave | cycles |
   | `first_load_ns` | 1000 | ns | time (source: HEADROOM.md section 3) |
@@ -629,9 +629,17 @@ def test_barriers_of_a_bad_group_are_not_replayed():          # Review Focus 3
     tl, lau = prog([["s_barrier"], ["v_add_f32 v1, v2, v3"] * 10 + ["s_barrier"]], waves=[(0, 0), (1, 0)]); tl.bad_groups = [0]
     assert predict(tl, lau, MODEL).end[0][-1] == 4
 
-def test_lds_port_is_shared_by_the_unit():
-    p = predict(*prog(["ds_read_b128 v[70:73], v41"], waves=[(0, 0), (1, 0)]), MODEL)
-    assert sorted(x[0] for x in p.end) == [60, 120]
+def test_lds_operations_of_different_workgroups_do_not_wait_for_each_other():
+    tl, lau = prog(["ds_read_b128 v[70:73], v41"], waves=[(0, 0), (1, 0)]); tl.groups = [[0], [1]]; tl.waves[1].group = 1
+    p = predict(tl, lau, MODEL)
+    assert p.end == [[4], [4]] and p.done == [[64], [64]]
+
+def test_lds_operations_of_one_wave_complete_one_latency_apart():
+    p = predict(*prog(["ds_read_b128 v[70:73], v41"] * 2 + ["s_waitcnt lgkmcnt(0)"], waits={2: [0, 1]}), MODEL)
+    assert p.done[0][:2] == [64, 124] and p.end[0][2] == 124
+
+def test_lds_latency_grows_with_the_waves_of_the_workgroup_that_use_lds():
+    # with lds_read = [60, 67, 74]: a workgroup of 4 waves that all read LDS uses 67, a workgroup of 8 uses 74
 
 def test_mfma_costs_its_chain_time():
     assert predict(*prog(["v_mfma_f32_16x16x32_bf16 v[20:23], v[10:13], v[14:17], 0"] * 2), MODEL).end[0] == [20, 40]
@@ -661,23 +669,24 @@ def test_unit_share():
   | alu, control | `t` | `start + issue * f` | end |
   | memory, load | `t`, or the done time of its oldest load in flight when `load_window` loads are in flight | `start + issue_memory * f` | First the unit's stream serves it: `stream_free = max(stream_free, start) + bytes / rate`. Done is the largest of: `end + latency`; the wave's previous load's done `+ load_gap`; `stream_free`. Latency is `first_load` for the wave's first cold load, `hot_load` for a hot stage, else `load_latency` |
   | memory, store | `t` | `start + issue_memory * f` | end; `stream_free = max(stream_free, start) + bytes * dirty_line_factor / rate` |
-  | lds | the later of `t` and the LDS port's free time | `start + lds_read` or `lds_write` | end; the port is free at end |
+  | lds | `t` | `start + issue_lds * f` | `max(end, the wave's previous LDS done) + lds_read` or `lds_write`, at the index of the waves of its workgroup in the batch that use LDS (0: one, 1: 2 to 4, 2: more; 0 without a workgroup; a scalar value is the same at every index) |
   | mfma | `t` | `start + mfma * f` | end |
   | wait | `t` | the later of `t + issue_wait * f` and the largest done of the events it has a wait arc from | end |
   | barrier | `t` | the largest arrival `t` of the same-numbered barrier in its workgroup, `+ issue_barrier * f`; in a bad group, `t + issue_barrier * f` | end |
 
   `rate = bytes_per_cycle("unit_bytes_per_us") * share`. A scalar `s_load` is a memory load with latency `hot_load`
   that does not count as the first cold load and does not use the window. An instruction of a stage in `free` has
-  start = end = done = `t`. Time spent between `t` and start goes to `stalled_at_issue`; time a wait or a barrier
+  start = end = done = `t` (a free LDS instruction does not move the wave's previous LDS done). Time spent between `t` and start goes to `stalled_at_issue`; time a wait or a barrier
   ends after its own issue goes to `waiting_for_data` or `barrier`. Round times to whole cycles at the end.
 
 - [ ] **Step 4: Implement `bounds`** over the waves of one batch: `memory` = cold bytes (stores times
-  `dirty_line_factor`) divided by `rate`; `lds` = sum of `lds_read` / `lds_write` costs; `mfma` and `issue` = the sum
+  `dirty_line_factor`) divided by `rate`; `lds` = the largest, over the batch's waves, of the sum of that wave's
+  `lds_read` / `lds_write` latencies at index 0 (one wave: there is no unit-wide LDS port); `mfma` and `issue` = the sum
   per SIMD of `mfma * f` and of issue costs times `f`, then the largest SIMD. The issue cost of an instruction is
   `issue_<row>`, and `issue_alu` for an MFMA. `unit_share` =
   `chip_bytes_per_us / active_units / unit_bytes_per_us`, capped at 1.0.
 
-- [ ] **Step 5: Run** the tests. Expected: 14 passed.
+- [ ] **Step 5: Run** the tests. Expected: 16 passed.
 
 - [ ] **Step 6: Checkpoint.** `uv run pytest -q` passes.
 
