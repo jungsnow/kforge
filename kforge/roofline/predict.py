@@ -1,0 +1,227 @@
+"""Replay one launch's recorded instruction streams on the machine model of one compute unit, and the single-resource
+bounds of the same streams.
+
+The replay keeps every dependency the trace shows (waits, barriers, the load window, in-order returns) and issues each
+wave's instructions in their recorded order; it does not use the trace's times except each wave's begin. It follows
+the recorded control flow: a loop that polled N times in the trace polls N times here. Shared resources (the memory
+stream, the LDS port) belong to one compute unit, so each batch (overlapping waves of one shader engine) is replayed
+on its own, from time zero at its earliest begin."""
+from __future__ import annotations
+
+import heapq
+from collections import Counter, deque
+from dataclasses import dataclass
+
+from .insn import bytes_moved, mem_kind
+from .model import Model
+from .timeline import Labelled, Timeline, key
+from .trace import Launch
+
+RESOURCES = ("memory", "lds", "mfma", "issue")
+SPLIT = ("stalled_at_issue", "waiting_for_data", "barrier")
+DEFAULT_CYCLES_PER_US = 2400.0       # MI355X peak clock; used only when the trace has no realtime map
+
+
+@dataclass
+class Prediction:
+    start: list[list[int]]
+    end: list[list[int]]
+    done: list[list[int]]
+    wait_split: list[dict[str, int]]
+
+
+def clock(launch: Launch) -> float:
+    return launch.cycles_per_us or DEFAULT_CYCLES_PER_US
+
+
+class _Costs:
+    """Per-code-index facts and the model's costs in cycles at the launch's clock."""
+
+    def __init__(self, launch: Launch, model: Model, share: float):
+        cpu = clock(launch)
+        rows = ("alu", "control", "memory", "lds", "wait", "barrier")
+        self.issue = {r: model.cycles(f"issue_{r}", cpu) for r in rows}
+        self.issue["mfma"] = self.issue["alu"]
+        self.mfma = model.cycles("mfma", cpu)
+        self.lds = {"load": model.cycles("lds_read", cpu), "store": model.cycles("lds_write", cpu)}
+        v = model.value("simd_share")
+        self.share = tuple(v) if isinstance(v, (tuple, list)) else (v,)
+        self.window = int(model.value("load_window"))
+        self.first = model.cycles("first_load_ns", cpu)
+        self.latency = model.cycles("load_latency_ns", cpu)
+        self.gap = model.cycles("load_gap_ns", cpu)
+        self.hot = model.cycles("hot_load_ns", cpu)
+        self.rate = model.bytes_per_cycle("unit_bytes_per_us", cpu) * share
+        self.dirty = model.value("dirty_line_factor")
+        self.code = launch.code
+        self._facts: dict[int, tuple] = {}
+
+    def f(self, n: int) -> float:
+        return self.share[min(max(n, 1), len(self.share)) - 1]
+
+    def facts(self, c: int) -> tuple[str | None, int, bool]:
+        """(memory kind, bytes, scalar) of code index c."""
+        if c not in self._facts:
+            text = self.code[c].text
+            self._facts[c] = (mem_kind(text), bytes_moved(text), text.startswith(("s_load", "s_buffer_load")))
+        return self._facts[c]
+
+
+def _simd_counts(tl: Timeline, batch: list[int]) -> Counter:
+    return Counter((tl.waves[i].wave.id.se, tl.waves[i].wave.id.simd) for i in batch)
+
+
+def predict(tl: Timeline, launch: Launch, model: Model, share: float = 1.0,
+            free: frozenset[str] = frozenset()) -> Prediction:
+    cs = _Costs(launch, model, share)
+    n = len(tl.waves)
+    start = [[0.0] * len(lab.rows) for lab in tl.waves]
+    end = [[0.0] * len(lab.rows) for lab in tl.waves]
+    done = [[0.0] * len(lab.rows) for lab in tl.waves]
+    split = [dict.fromkeys(SPLIT, 0.0) for _ in range(n)]
+    bad = set(tl.bad_groups)
+    for batch in tl.batches:
+        _replay(tl, cs, batch, free, bad, start, end, done, split)
+    r = lambda rows: [[round(x) for x in row] for row in rows]
+    return Prediction(r(start), r(end), r(done), [{k: round(v) for k, v in s.items()} for s in split])
+
+
+def _replay(tl, cs: _Costs, batch, free, bad, start, end, done, split):
+    t0 = min(tl.waves[i].wave.begin for i in batch)
+    counts = _simd_counts(tl, batch)
+    fac = {i: cs.f(counts[(tl.waves[i].wave.id.se, tl.waves[i].wave.id.simd)]) for i in batch}
+    waits = {}
+    for i in batch:
+        by: dict[int, list[int]] = {}
+        for a in tl.waves[i].waits:
+            by.setdefault(a.dst, []).append(a.src)
+        waits[i] = by
+    pos = dict.fromkeys(batch, 0)
+    inflight = {i: deque() for i in batch}
+    prev_done = dict.fromkeys(batch, None)
+    first_cold = dict.fromkeys(batch, True)
+    nbar = dict.fromkeys(batch, 0)
+    arrived: dict[tuple[int, int], list[tuple[int, float]]] = {}
+    unit = {"stream": 0.0, "lds": 0.0}
+    heap = [(float(tl.waves[i].wave.begin - t0), i) for i in batch]
+    heapq.heapify(heap)
+    blocked: set[int] = set()
+
+    def release(g: int, k: int):
+        arr = arrived.pop((g, k))
+        top = max(t for _, t in arr)
+        for i, t in arr:
+            e = pos[i]
+            fin = top + cs.issue["barrier"] * fac[i]
+            start[i][e], end[i][e], done[i][e] = t, fin, fin
+            split[i]["barrier"] += fin - (t + cs.issue["barrier"] * fac[i])
+            pos[i] += 1
+            blocked.discard(i)
+            heapq.heappush(heap, (fin, i))
+
+    while heap or blocked:
+        if not heap:                      # a group whose waves never all arrive: release what arrived
+            g, k = next(iter(arrived))
+            release(g, k)
+            continue
+        t, i = heapq.heappop(heap)
+        lab: Labelled = tl.waves[i]
+        e = pos[i]
+        if e >= len(lab.rows):
+            continue
+        row, f = lab.rows[e], fac[i]
+        c = lab.wave.events[e].code
+        if key(lab, e) in free or (row == "barrier" and "sync" in free):
+            start[i][e] = end[i][e] = done[i][e] = t
+            pos[i] += 1
+            heapq.heappush(heap, (t, i))
+            continue
+        if row == "barrier" and lab.group not in bad and lab.group >= 0:
+            k = nbar[i]
+            nbar[i] += 1
+            arrived.setdefault((lab.group, k), []).append((i, t))
+            blocked.add(i)
+            if len(arrived[(lab.group, k)]) == len(tl.groups[lab.group]):
+                release(lab.group, k)
+            continue
+        s, fin, d = t, t, t
+        if row == "memory":
+            kind, nbytes, scalar = cs.facts(c)
+            fin = s + cs.issue["memory"] * f
+            if kind == "store":
+                unit["stream"] = max(unit["stream"], s) + nbytes * cs.dirty / cs.rate
+                d = fin
+            elif scalar:
+                d = fin + cs.hot
+            else:
+                q = inflight[i]
+                while q and q[0] <= t:
+                    q.popleft()
+                if len(q) >= cs.window:
+                    s = q.popleft()
+                    fin = s + cs.issue["memory"] * f
+                hot = tl.mem.get(lab.stages[e] or "") == "hot"
+                lat = cs.hot if hot else (cs.first if first_cold[i] else cs.latency)
+                d = fin + lat
+                if not hot:
+                    first_cold[i] = False
+                    unit["stream"] = max(unit["stream"], s) + nbytes / cs.rate
+                    d = max(d, unit["stream"])
+                if prev_done[i] is not None:
+                    d = max(d, prev_done[i] + cs.gap)
+                prev_done[i] = d
+                q.append(d)
+        elif row == "lds":
+            kind = cs.facts(c)[0]
+            s = max(t, unit["lds"])
+            fin = d = s + cs.lds["store" if kind == "store" else "load"]
+            unit["lds"] = fin
+        elif row == "mfma":
+            fin = d = s + cs.mfma * f
+        elif row == "wait":
+            own = t + cs.issue["wait"] * f
+            fin = d = max([own] + [done[i][src] for src in waits[i].get(e, ())])
+            split[i]["waiting_for_data"] += fin - own
+        elif row == "barrier":               # a bad group: issue only
+            fin = d = t + cs.issue["barrier"] * f
+        else:
+            fin = d = s + cs.issue.get(row, cs.issue["alu"]) * f
+        split[i]["stalled_at_issue"] += s - t
+        start[i][e], end[i][e], done[i][e] = s, fin, d
+        pos[i] += 1
+        heapq.heappush(heap, (fin, i))
+
+
+def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: float = 1.0) -> dict[str, float]:
+    """Each resource's busy time for the waves of one batch, with no dependency: cold bytes (stores counted
+    dirty_line_factor times) over the unit's rate; LDS operations at their cost; MFMA and issue per SIMD, the
+    busiest SIMD."""
+    cs = _Costs(launch, model, share)
+    counts = _simd_counts(tl, batch)
+    mem = lds = 0.0
+    mfma: Counter = Counter()
+    issue: Counter = Counter()
+    for i in batch:
+        lab = tl.waves[i]
+        simd = (lab.wave.id.se, lab.wave.id.simd)
+        f = cs.f(counts[simd])
+        for e, row in enumerate(lab.rows):
+            kind, nbytes, scalar = cs.facts(lab.wave.events[e].code)
+            if row == "memory" and not scalar:
+                if kind == "store":
+                    mem += nbytes * cs.dirty
+                elif tl.mem.get(lab.stages[e] or "") != "hot":
+                    mem += nbytes
+            elif row == "lds":
+                lds += cs.lds["store" if kind == "store" else "load"]
+            if row == "mfma":
+                mfma[simd] += cs.mfma * f
+            issue[simd] += cs.issue.get(row, cs.issue["alu"]) * f
+    return {"memory": mem / cs.rate, "lds": lds, "mfma": max(mfma.values(), default=0.0),
+            "issue": max(issue.values(), default=0.0)}
+
+
+def unit_share(model: Model, cycles_per_us: float, active_units: int) -> float:
+    """This unit's share of its own byte rate when `active_units` units stream at once: the chip stream split
+    evenly, capped at 1.0 (the unit alone)."""
+    return min(1.0, model.value("chip_bytes_per_us") / max(active_units, 1) / model.value("unit_bytes_per_us"))
