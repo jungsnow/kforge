@@ -34,7 +34,7 @@ def clock(launch: Launch) -> float:
     return launch.cycles_per_us or DEFAULT_CYCLES_PER_US
 
 
-class _Costs:
+class Costs:
     """Per-code-index facts and the model's costs in cycles at the launch's clock."""
 
     def __init__(self, launch: Launch, model: Model, share: float):
@@ -73,7 +73,7 @@ def _simd_counts(tl: Timeline, batch: list[int]) -> Counter:
 
 def predict(tl: Timeline, launch: Launch, model: Model, share: float = 1.0,
             free: frozenset[str] = frozenset()) -> Prediction:
-    cs = _Costs(launch, model, share)
+    cs = Costs(launch, model, share)
     n = len(tl.waves)
     start = [[0.0] * len(lab.rows) for lab in tl.waves]
     end = [[0.0] * len(lab.rows) for lab in tl.waves]
@@ -86,7 +86,7 @@ def predict(tl: Timeline, launch: Launch, model: Model, share: float = 1.0,
     return Prediction(r(start), r(end), r(done), [{k: round(v) for k, v in s.items()} for s in split])
 
 
-def _replay(tl, cs: _Costs, batch, free, bad, start, end, done, split):
+def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
     t0 = min(tl.waves[i].wave.begin for i in batch)
     counts = _simd_counts(tl, batch)
     fac = {i: cs.f(counts[(tl.waves[i].wave.id.se, tl.waves[i].wave.id.simd)]) for i in batch}
@@ -196,7 +196,11 @@ def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: 
     """Each resource's busy time for the waves of one batch, with no dependency: cold bytes (stores counted
     dirty_line_factor times) over the unit's rate; LDS operations at their cost; MFMA and issue per SIMD, the
     busiest SIMD."""
-    cs = _Costs(launch, model, share)
+    return demand(tl, Costs(launch, model, share), batch)
+
+
+def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, float]:
+    """`bounds` over the events for which pick(wave index, event index) is true (all when pick is None)."""
     counts = _simd_counts(tl, batch)
     mem = lds = 0.0
     mfma: Counter = Counter()
@@ -206,6 +210,8 @@ def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: 
         simd = (lab.wave.id.se, lab.wave.id.simd)
         f = cs.f(counts[simd])
         for e, row in enumerate(lab.rows):
+            if pick is not None and not pick(i, e):
+                continue
             kind, nbytes, scalar = cs.facts(lab.wave.events[e].code)
             if row == "memory" and not scalar:
                 if kind == "store":
