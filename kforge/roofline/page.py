@@ -281,6 +281,7 @@ JS = r"""
         rep.roles.map(r => [r.name, both(r.empirical), both(r.predicted), both(r.roof), r.binding,
                             both(r.structure_loss), both(r.unexplained), pct(r.unexplained, r.empirical),
                             r.first_load ? both(r.first_load.latency) : 'n/a']));
+  rep.roles.forEach(r => (r.notes || []).forEach(n => el('p', 'warn', 'Role ' + r.name + ': ' + n + '.', root)));
   rep.roles.forEach(r => {
     const b = r.bounds, ps = r.predicted_split;
     el('p', 'muted', 'Role ' + r.name + ' bounds (model): ' + Object.keys(b).map(k => k + ' ' + cyc(b[k])).join(', ') +

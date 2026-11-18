@@ -74,3 +74,13 @@ def test_real_trace_matches_code_table():
     lau = load_launch(REAL)
     assert len(lau.waves) == 72 and len(lau.code) == 8096 and 1900 < lau.cycles_per_us < 2000
     assert lau.code[1].line == 1680 and lau.code[1].file.endswith("csrc/smla.cuh") and lau.code[1].vaddr == 15104
+    from kforge.roofline.model import load_model
+    from kforge.roofline.predict import bounds, predict, unit_share
+    from kforge.roofline.timeline import label
+    from conftest import REPO
+    tl, m = label(lau, []), load_model(REPO / "knowledge/machines/gfx950.toml")
+    for share in (1.0, unit_share(m, lau.cycles_per_us, 256)):          # no single-resource bound above the replay
+        p = predict(tl, lau, m, share)
+        for b in tl.batches:
+            span = max(p.end[i][-1] for i in b) - min(p.start[i][0] for i in b)
+            assert max(bounds(tl, lau, m, b, share).values()) <= span + 1

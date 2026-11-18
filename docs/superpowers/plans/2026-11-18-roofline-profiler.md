@@ -653,6 +653,15 @@ def test_bounds_are_free_of_dependencies():
     b = bounds(tl, lau, MODEL, tl.batches[0])
     assert b == {"memory": 4.0, "lds": 120.0, "mfma": 20.0, "issue": 28.0}
 
+def test_issue_and_mfma_bounds_are_per_wave():
+    tl, lau = prog([["v_add_f32 v1, v2, v3"] * 3, ["v_add_f32 v1, v2, v3"]], waves=[(0, 0), (0, 1)])
+    assert bounds(tl, lau, MODEL, tl.batches[0])["issue"] == 3 * 4 * 1.5      # the busiest wave, not the SIMD's sum
+
+def test_no_single_resource_bound_exceeds_the_replay():
+    # alu only; loads with waits; loads on 4 waves of 2 SIMDs; LDS reads with waits; MFMA on 2 waves of one SIMD;
+    # stores at the end of a wave; a mix with a barrier; at share 1.0 and 0.01: for every batch
+    # max(bounds(...).values()) <= max predicted end - min predicted start + 1
+
 def test_unit_share():
     assert unit_share(MODEL.replace(chip_bytes_per_us=2048000), 1000.0, active_units=256) == pytest.approx(2048 / 256 / 1024)
 ```
@@ -668,7 +677,7 @@ def test_unit_share():
   |---|---|---|---|
   | alu, control | `t` | `start + issue * f` | end |
   | memory, load | `t`, or the done time of its oldest load in flight when `load_window` loads are in flight | `start + issue_memory * f` | First the unit's stream serves it: `stream_free = max(stream_free, start) + bytes / rate`. Done is the largest of: `end + latency`; the wave's previous load's done `+ load_gap`; `stream_free`. Latency is `first_load` for the wave's first cold load, `hot_load` for a hot stage, else `load_latency` |
-  | memory, store | `t` | `start + issue_memory * f` | end; `stream_free = max(stream_free, start) + bytes * dirty_line_factor / rate` |
+  | memory, store | `t` | `start + issue_memory * f` | `stream_free = max(stream_free, start) + bytes * dirty_line_factor / rate`; done = `max(end, stream_free)`. The wave's last event ends no earlier than the largest done of its stores (the wave drains its stores); a wait with a wait arc from a store ends at its done |
   | lds | `t` | `start + issue_lds * f` | `max(end, the wave's previous LDS done) + lds_read` or `lds_write`, at the index of the waves of its workgroup in the batch that use LDS (0: one, 1: 2 to 4, 2: more; 0 without a workgroup; a scalar value is the same at every index) |
   | mfma | `t` | `start + mfma * f` | end |
   | wait | `t` | the later of `t + issue_wait * f` and the largest done of the events it has a wait arc from | end |
@@ -681,12 +690,15 @@ def test_unit_share():
 
 - [ ] **Step 4: Implement `bounds`** over the waves of one batch: `memory` = cold bytes (stores times
   `dirty_line_factor`) divided by `rate`; `lds` = the largest, over the batch's waves, of the sum of that wave's
-  `lds_read` / `lds_write` latencies at index 0 (one wave: there is no unit-wide LDS port); `mfma` and `issue` = the sum
-  per SIMD of `mfma * f` and of issue costs times `f`, then the largest SIMD. The issue cost of an instruction is
-  `issue_<row>`, and `issue_alu` for an MFMA. `unit_share` =
+  `lds_read` / `lds_write` latencies at index 0 (one wave: there is no unit-wide LDS port); `mfma` and `issue` = the
+  largest, over the batch's waves, of that wave's sum of `mfma * f` and of its issue costs times `f` (the replay
+  already slows every wave of a shared SIMD by `f` and runs them side by side, so a sum over the SIMD would count the
+  sharing twice). The issue cost of an instruction is `issue_<row>`, and `issue_alu` for an MFMA. No bound may exceed
+  the replay that contains it: for every batch, `max(bounds) <= predicted span + 1`; `report` adds the role note "roof
+  above predicted: the model is inconsistent for this role" when it does not hold, and never clamps. `unit_share` =
   `chip_bytes_per_us / active_units / unit_bytes_per_us`, capped at 1.0.
 
-- [ ] **Step 5: Run** the tests. Expected: 16 passed.
+- [ ] **Step 5: Run** the tests. Expected: 18 passed.
 
 - [ ] **Step 6: Checkpoint.** `uv run pytest -q` passes.
 
@@ -748,7 +760,8 @@ def test_occupancy_comes_from_the_resources():
     r = report(LAU, TL, MODEL, 1.0, resources={"vgpr": 120, "lds": 4096, "waves_per_simd": 4, "limit": "vgpr"})
     assert r["occupancy"] == {"waves_per_simd": 4, "limit": "vgpr", "vgpr": 120, "lds": 4096}
 ```
-  Add `"empirical_wave": float` to the role dictionary above.
+  Add `"empirical_wave": float` to the role dictionary above, and `"notes": [str]` (the role's warnings, e.g. "roof
+  above predicted: the model is inconsistent for this role"; the page prints them).
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_roofline_diff.py -v`. Expected: FAIL.
 

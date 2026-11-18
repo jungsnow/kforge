@@ -134,30 +134,52 @@ def test_the_lds_bound_is_the_busiest_wave_at_the_one_wave_latency():
     assert bounds(tl, lau, m, tl.batches[0])["lds"] == 180.0
 
 
-def test_bounds_take_the_busiest_simd_and_skip_hot_bytes():
+def test_issue_and_mfma_bounds_are_per_wave_and_hot_bytes_are_skipped():
+    """The replay slows every wave of a shared SIMD by f and runs them side by side: the bound is the busiest wave,
+    not the sum over the SIMD (which would count the sharing twice)."""
     tl, lau = prog([[ADD] * 3, [ADD], [LOAD]], waves=[(0, 0), (0, 1), (1, 0)], stage="x", mem={"x": "hot"})
     b = bounds(tl, lau, MODEL, tl.batches[0])
-    assert b["issue"] == pytest.approx((3 + 1) * 4 * 1.5) and b["memory"] == 0.0
+    assert b["issue"] == pytest.approx(3 * 4 * 1.5) and b["memory"] == 0.0
+    tl, lau = prog([[MFMA] * 2, [MFMA] * 3], waves=[(0, 0), (0, 1)])
+    b = bounds(tl, lau, MODEL, tl.batches[0])
+    assert b["mfma"] == pytest.approx(3 * 20 * 1.5) and b["issue"] == pytest.approx(3 * 4 * 1.5)
 
 
-def test_unit_share():
-    m = MODEL.replace(chip_bytes_per_us=2048000)
-    assert unit_share(m, 1000.0, active_units=256) == pytest.approx(2048 / 256 / 1024)
-    assert unit_share(MODEL, 1000.0, active_units=1) == 1.0
+STORE = "global_store_dwordx4 v[0:1], v[2:5], off"
 
 
-def test_freeing_the_consumer_stage_keeps_the_wait_for_data():
-    """An s_waitcnt carries the line of the instruction that consumes the data: freeing that stage must not free the
-    wait for the load (the wait is charged to the load's stage)."""
-    a = prog([LOAD, "s_waitcnt vmcnt(0)", MFMA], waits={1: [0]}, stages=["weights", "mfma", "mfma"])
-    assert predict(*a, MODEL, free=frozenset({"mfma"})).end[0] == [4, 1004, 1004]
-    assert predict(*a, MODEL, free=frozenset({"weights"})).end[0] == [0, 4, 24]
+def test_a_store_is_done_when_the_stream_has_served_it_and_the_wave_drains_it():
+    p = predict(*prog([STORE, ADD]), MODEL, share=0.01)               # 1 KiB x 5 at 10.24 bytes per cycle
+    assert p.end[0] == [4, 500] and p.done[0][0] == 500
+    p = predict(*prog([STORE, "s_waitcnt vmcnt(0)", ADD], waits={1: [0]}), MODEL, share=0.01)
+    assert p.end[0] == [4, 500, 504]
 
 
-def test_only_sync_frees_a_barrier():
-    tl, lau = prog([["v_add_f32 v1, v2, v3", "s_barrier"], ["v_add_f32 v1, v2, v3"] * 10 + ["s_barrier"]],
-                   waves=[(0, 0), (1, 0)])
-    tl.waves[0].stages = ["act", "act"]
-    assert predict(tl, lau, MODEL, free=frozenset({"act"})).end[0][-1] == 44      # the barrier still waits for wave 1
-    p = predict(tl, lau, MODEL, free=frozenset({"sync"}))
-    assert p.end[0][-1] == 4 and p.end[1][-1] == 40
+def test_a_free_store_costs_nothing_and_leaves_the_stream_alone():
+    tl, lau = prog([STORE, LOAD, "s_waitcnt vmcnt(0)"], waits={2: [1]}, stages=["x", None, None])
+    p = predict(tl, lau, MODEL.replace(first_load_ns=0), share=0.01, free=frozenset({"x"}))
+    assert p.end[0][0] == 0 and p.done[0][1] == 100
+
+
+def _span(p, batch):
+    return max(p.end[i][-1] for i in batch) - min(p.start[i][0] for i in batch)
+
+
+BARRIER_MIX = [[LOAD, "s_waitcnt vmcnt(0)", ADD, "s_barrier", READ, "s_waitcnt lgkmcnt(0)", MFMA, STORE, "s_endpgm"],
+               [ADD] * 6 + ["s_barrier", READ, READ, "s_waitcnt lgkmcnt(0)", MFMA, MFMA, "s_endpgm"]]
+
+
+@pytest.mark.parametrize("texts, waves, waits", [
+    ([ADD] * 5, [(0, 0)], None),                                                            # alu only
+    ([LOAD] * 3 + ["s_waitcnt vmcnt(0)", ADD], [(0, 0)], {3: [0, 1, 2]}),                   # loads with waits
+    ([LOAD] * 3 + ["s_waitcnt vmcnt(0)", ADD], [(0, 0), (0, 1), (1, 0), (1, 1)], {3: [0, 1, 2]}),   # 4 waves, 2 SIMDs
+    ([READ] * 3 + ["s_waitcnt lgkmcnt(0)", ADD], [(0, 0), (1, 0)], {3: [0, 1, 2]}),         # LDS reads with waits
+    ([MFMA] * 4, [(0, 0), (0, 1)], None),                                                   # MFMA, one SIMD
+    ([ADD, ADD, STORE, STORE], [(0, 0), (1, 0)], None),                                     # stores at the end
+    (BARRIER_MIX, [(0, 0), (1, 0)], {1: [0], 5: [4], 9: [7, 8]})])                          # a mix with a barrier
+@pytest.mark.parametrize("share", [1.0, 0.01])
+def test_no_single_resource_bound_exceeds_the_replay(texts, waves, waits, share):
+    tl, lau = prog(texts, waves=waves, waits=waits)
+    p = predict(tl, lau, MODEL, share)
+    for batch in tl.batches:
+        assert max(bounds(tl, lau, MODEL, batch, share).values()) <= _span(p, batch) + 1

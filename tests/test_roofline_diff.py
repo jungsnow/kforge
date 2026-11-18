@@ -108,3 +108,14 @@ def test_if_free_ranks_the_memory_stage_above_the_consumer_whose_line_the_wait_c
                    waits={1: [0]}, stages=["weights", "mfma", "mfma"])
     st = {s["name"]: s for s in report(lau, tl, MODEL, 1.0)["roles"][0]["stages"]}
     assert st["weights"]["if_free_gain"] > 900 and st["mfma"]["if_free_gain"] == 20
+
+
+def test_a_roof_above_the_prediction_is_noted_not_hidden():
+    """Loads nothing waits for: the replay lets the wave end before the stream has served them. The report keeps the
+    numbers (negative structure loss) and says the model is inconsistent for the role."""
+    m = MODEL.replace(load_window=64, first_load_ns=0, load_latency_ns=0, load_gap_ns=0)
+    tl, lau = prog([LOAD] * 4)
+    r = report(lau, tl, m, 0.01)["roles"][0]
+    assert r["roof"] == pytest.approx(400) and r["predicted"] == 16 and r["structure_loss"] == pytest.approx(-384)
+    assert r["notes"] == ["roof above predicted: the model is inconsistent for this role"]
+    assert report(LAU, TL, MODEL, 1.0)["roles"][0]["notes"] == []

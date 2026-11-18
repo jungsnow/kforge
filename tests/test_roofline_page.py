@@ -60,3 +60,10 @@ def test_untraced_launches_get_a_line_not_a_page():           # Review Focus 5
 
 def test_page_says_what_loop_passes_mean():
     assert "fully unrolled loop shows as one pass" in render(REP, TL, PRED, "t")
+
+
+def test_page_prints_the_role_notes():
+    rep = json.loads(json.dumps(REP))
+    rep["roles"][0]["notes"] = ["roof above predicted: the model is inconsistent for this role"]
+    html = render(rep, TL, PRED, "t")
+    assert "(r.notes || []).forEach" in html and embedded(html, "rep")["roles"][0]["notes"] == rep["roles"][0]["notes"]

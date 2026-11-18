@@ -72,8 +72,8 @@ kernel launch. The page has:
 ### The three levels, defined
 
 - A **single-resource bound** has no dependencies in it: bytes divided by rate for the memory stream (the cold bytes
-  of the unit's waves, and dirty lines at the store rate), and count times cost for LDS, MFMA and instruction issue
-  (per SIMD, then the largest SIMD).
+  of the unit's waves, and dirty lines at the store rate), and count times cost for LDS, MFMA and instruction issue,
+  per wave, then the largest wave. No bound exceeds the replay that contains its resource.
 - The **roof** is the largest bound. It contains no latency, no wait and no barrier. The launch overhead is outside
   the wave and appears only in the call's total.
 - **Predicted** is the replay: every dependency, the load window, the latencies (the first-load latency too) and

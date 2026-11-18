@@ -170,6 +170,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share: float, resources: 
             "predicted_split": {b: _mean(pred.wait_split[i][b] for i in members)
                                 for b in ("stalled_at_issue", "waiting_for_data", "barrier")},
             "first_load": _first_load(tl, launch, members),
+            "notes": ["roof above predicted: the model is inconsistent for this role"] if roof > predicted else [],
             "stages": stages, "chains": _chain_of_longest_wait(tl, launch, members)})
     return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": share, "waves": len(tl.waves),
             "skipped": [[str(w), why] for w, why in launch.skipped], "bad_groups": len(tl.bad_groups),
