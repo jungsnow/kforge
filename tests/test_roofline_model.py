@@ -1,0 +1,54 @@
+import pytest
+
+from kforge.roofline.model import Param, load_model
+from conftest import REPO
+
+SHIPPED = REPO / "knowledge/machines/gfx950.toml"
+GOOD = SHIPPED.read_text()
+
+
+def test_shipped_model_loads_and_converts():
+    m = load_model(SHIPPED)
+    assert m.arch == "gfx950" and m.params["mfma"].value == 19 and m.params["dirty_line_factor"].from_target
+    assert m.cycles("first_load_ns", 2380.0) == pytest.approx(2380.0)        # 1000 ns at 2.38 GHz
+    assert m.cycles("mfma", 2380.0) == 19
+    assert m.bytes_per_cycle("unit_bytes_per_us", 2000.0) == pytest.approx(51.2)
+    assert all(p.source and p.date and p.means for p in m.params.values())
+
+
+def test_shipped_model_has_every_parameter_the_predictor_reads():
+    m = load_model(SHIPPED)
+    names = {f"issue_{r}" for r in ("alu", "control", "memory", "lds", "wait", "barrier")} | {
+        "mfma", "lds_read", "lds_write", "simd_share", "load_window", "first_load_ns", "load_latency_ns",
+        "load_gap_ns", "hot_load_ns", "unit_bytes_per_us", "chip_bytes_per_us", "dirty_line_factor", "launch_ns"}
+    assert names <= set(m.params) and m.params["simd_share"].value == (1.0, 1.47)
+    assert [p.name for p in m.params.values() if p.from_target] == ["dirty_line_factor"]
+    assert {p.kind for p in m.params.values()} == {"cycles", "time"}
+
+
+def test_replace_returns_a_new_model():
+    m = load_model(SHIPPED)
+    assert m.replace(load_window=4).params["load_window"].value == 4 and m.params["load_window"].value == 8
+
+
+def test_replace_of_an_unknown_parameter_fails():
+    with pytest.raises(KeyError):
+        load_model(SHIPPED).replace(warp_speed=9)
+
+
+def test_cycles_of_a_rate_is_refused():
+    with pytest.raises(ValueError, match="unit_bytes_per_us"):
+        load_model(SHIPPED).cycles("unit_bytes_per_us", 2000.0)
+
+
+@pytest.mark.parametrize("old, new", [('kind = "cycles"', 'kind = "weeks"'), ('unit = "cycles"', 'unit = ""'),
+                                      ('date = "2026-11-11"', 'date = ""'), ("value = 4", 'value = "four"')])
+def test_a_bad_entry_is_named(tmp_path, old, new):
+    p = tmp_path / "m.toml"
+    p.write_text(GOOD.replace(old, new, 1))      # GOOD's first entry is issue_alu
+    with pytest.raises(ValueError, match="issue_alu"):
+        load_model(p)
+
+
+def test_param_defaults_to_not_from_target():
+    assert Param("x", 1.0, "ns", "time", "m", "s", "d").from_target is False
