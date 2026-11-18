@@ -58,6 +58,30 @@ def chains(elf: Path, vaddrs: list[int], symbolizer: str) -> dict[int, list[tupl
         return {}
 
 
+def sources(code_rows: list) -> dict[int, tuple[str, int]]:
+    """{vaddr: (file base name, line)} of the rows of a decoder `code.json` that carry a source line ("file:line")."""
+    out = {}
+    for r in code_rows:
+        try:
+            head, sep, tail = str(r[3] or "").rpartition(":")
+            if sep and tail.isdigit() and int(tail) > 0 and not str(r[0]).startswith(";"):
+                out[int(r[5])] = (head.replace("\\", "/").rsplit("/", 1)[-1], int(tail))
+        except (IndexError, TypeError, ValueError):
+            continue
+    return out
+
+
+def match_rate(chains: dict, src: dict) -> float | None:
+    """Share of the addresses with a decoder source line whose innermost inline frame names the same file and line:
+    chains from the wrong object (a relocatable .o at another base) still resolve, but not to these lines. None when
+    the trace gives no line to compare with."""
+    if not src:
+        return None
+    hit = sum(1 for a, (f, n) in src.items()
+              if chains.get(a) and (chains[a][-1][0].replace("\\", "/").rsplit("/", 1)[-1], chains[a][-1][1]) == (f, n))
+    return hit / len(src)
+
+
 def insn_sha(build_dir: Path, arch: str) -> str:
     """Hash of the instructions of a build's device assembly (`*amdgcn*<arch>*.s`), without comments, directives,
     labels, debug sections and the metadata block, with build-specific names normalized. Empty if there is none."""

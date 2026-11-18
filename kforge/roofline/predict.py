@@ -131,7 +131,9 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             continue
         row, f = lab.rows[e], fac[i]
         c = lab.wave.events[e].code
-        if key(lab, e) in free or (row == "barrier" and "sync" in free):
+        # A wait is never free itself: it ends when the loads it waits for are done, at once when theirs is the free
+        # stage (it carries the consumer's line, so its own stage must not decide). A barrier is free only with sync.
+        if (row == "barrier" and "sync" in free) or (row not in ("wait", "barrier") and key(lab, e) in free):
             start[i][e] = end[i][e] = done[i][e] = t
             pos[i] += 1
             heapq.heappush(heap, (t, i))

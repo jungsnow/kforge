@@ -1,4 +1,5 @@
 import io
+import shutil
 import json
 import tarfile
 
@@ -223,3 +224,80 @@ def test_profile_summary_of_a_roofline_job():
     text = profile.render("roofline", res)
     assert "k1_i512_t1" in text and "12 waves" in text and "kx0" in text and "not traced" in text
     assert "error" in profile.render("roofline", {"status": "ok", "profile": {"cand": {"error": "boom"}}})
+
+
+def test_inline_chains_are_checked_against_the_trace_own_lines():
+    """A relocatable .o has its code at 0, the trace's addresses are those of the linked code object: chains from the
+    wrong object still resolve, but their innermost frame does not match the line the decoder gave the address."""
+    rows = [["s_nop 0", 0, 0, "/n/kernel.cu:74", 0, 0x3b00], ["s_nop 0", 0, 1, "/n/kernel.cu:301", 0, 0x3b04],
+            ["s_nop 0", 0, 2, "", 0, 0x3b08], ["; k", 0, 3, "k(Args)", 0, 0x3b00]]
+    src = inline.sources(rows)
+    assert src == {0x3b00: ("kernel.cu", 74), 0x3b04: ("kernel.cu", 301)}
+    good = {0x3b00: [("/w/kernel.cu", 300), ("/w/kernel.cu", 74)], 0x3b04: [("/w/kernel.cu", 301)]}
+    bad = {0x3b00: [("/w/kernel.cu", 12)], 0x3b04: [("/w/kernel.cu", 301)]}
+    assert inline.match_rate(good, src) == 1.0 and inline.match_rate(bad, src) == 0.5
+    assert inline.match_rate(good, {}) is None and inline.match_rate({}, src) == 0.0
+
+
+def test_a_floor_capture_uses_no_candidate_marks_and_its_own_directory(tmp_path):
+    out, cand = packed_job(tmp_path, launches=["kf_floor_read"], untraced=[])
+    man = json.loads(tarfile.open(out / "roofline_cand.tar").extractfile("manifest.json").read())
+    man["target"] = "floor@512"
+    stage = tmp_path / "restage"
+    with tarfile.open(out / "roofline_cand.tar") as tar:
+        tar.extractall(stage, filter="data")
+    (stage / "manifest.json").write_text(json.dumps(man))
+    with tarfile.open(out / "roofline_cand.tar", "w:gz") as tar:
+        for p in sorted(stage.iterdir()):
+            tar.add(p, arcname=p.name)
+    repo = tmp_path / "repo"
+    pages = run.build_pages(repo, "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": [
+        "roofline_cand.tar"]}})
+    rep = json.loads((out / "report.json").read_text())["kf_floor_read"]
+    assert not {s["name"] for s in rep["roles"][0]["stages"]} & {"weights"}    # the candidate's marks do not apply
+    assert pages[0].parent.name == "0123456789abcdef-T1-replay-floor@512"
+
+
+def _dev_env(monkeypatch, tmp_path, submit):
+    import types
+    op = types.SimpleNamespace(name="glm53moe", target_cases=("T1",))
+    monkeypatch.setattr(dev, "load_op", lambda repo, name: op)
+    monkeypatch.setattr(dev, "load_hosts", lambda repo: {"h": Host("h", "local", str(tmp_path / "node"))})
+    monkeypatch.setattr(dev.evaluate, "submit", submit)
+
+
+def test_dev_roofline_checks_the_marks_before_any_gpu_job(tmp_path, monkeypatch):
+    from kforge.roofline.marks import MarkError
+    cand = tmp_path / "cand"
+    cand.mkdir()
+    (cand / "kernel.cu").write_text("// @stage weights\nx;\n")          # never closed
+    _dev_env(monkeypatch, tmp_path, lambda *a, **k: pytest.fail("a GPU job was sent for a kernel with broken marks"))
+    with pytest.raises(MarkError, match="kernel.cu:1"):
+        dev.run(tmp_path, "glm53moe", "h", "roofline", cand, cand)
+
+
+def test_dev_roofline_keeps_the_capture_when_the_pages_fail(tmp_path, monkeypatch):
+    out, cand = packed_job(tmp_path, launches=["k1_i512_t1"], untraced=[])
+
+    def submit(repo, op, host, tag, mode, cand_dir, base, out_dir, cases, repeats, **kw):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out / "roofline_cand.tar", out_dir / "roofline_cand.tar")
+        return {"status": "ok", "profile": {"cand": {"case": "T1"}, "artifacts": ["roofline_cand.tar"]}}
+
+    def boom(*a, **k):
+        raise KeyError("a field the decoder did not write")
+
+    _dev_env(monkeypatch, tmp_path, submit)
+    monkeypatch.setattr(run, "build_pages", boom)
+    lines = []
+    dev.run(tmp_path, "glm53moe", "h", "roofline", cand, cand, log=lines.append)
+    text = "\n".join(lines)
+    assert "page build failed" in text and "kforge.roofline.run" in text
+    assert (tmp_path / "dev" / "glm53moe" / "ledger.jsonl").exists()
+
+
+def test_pages_can_be_rebuilt_from_a_job_directory(tmp_path):
+    out, cand = packed_job(tmp_path, launches=["k1_i512_t1"], untraced=[])
+    (out / "result.json").write_text(json.dumps({"status": "ok", "profile": {"artifacts": ["roofline_cand.tar"]}}))
+    pages = run.main(["glm53moe", str(cand), str(out), "--repo", str(tmp_path / "repo")])
+    assert sorted(p.name for p in pages) == ["index.html", "k1_i512_t1.html"]

@@ -56,3 +56,7 @@ def test_wave_view_is_capped_at_eight_waves_per_role():
 def test_untraced_launches_get_a_line_not_a_page():           # Review Focus 5
     assert "not traced" in render_untraced(["kx0_s9"], "T64") and "kx0_s9" in render_untraced(["kx0_s9"], "T64")
     assert "<b>" not in render_untraced(["<b>"], "T64")
+
+
+def test_page_says_what_loop_passes_mean():
+    assert "fully unrolled loop shows as one pass" in render(REP, TL, PRED, "t")

@@ -6,6 +6,7 @@ outermost frame first), one directory per launch in the decoder's format, and th
 `report.json` and `index.html` go next to it and are copied to `dev/<op>/roofline/<build sha16>-<case>-<regime>/`."""
 from __future__ import annotations
 
+import argparse
 import html
 import json
 import shutil
@@ -83,8 +84,9 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
     inline_path = out_dir / "inline.json"
     frames = {int(k): [(f, int(n)) for f, n in v] for k, v in json.loads(inline_path.read_text()).items()} \
         if inline_path.exists() else {}
+    target = str(manifest.get("target") or "cand")         # "cand", or the op's pure read: "floor" / "floor@<gx>"
     src = Path(cand) / "kernel.cu"
-    marks = parse_marks("kernel.cu", src.read_text()) if src.exists() else []
+    marks = parse_marks("kernel.cu", src.read_text()) if src.exists() and target == "cand" else []
     model = load_model(_model_path(repo, manifest.get("arch", "gfx950")))
     case, regime = manifest.get("case", "case"), manifest.get("regime", "regime")
     written, reports, untraced = [], {}, list(manifest.get("untraced") or [])
@@ -105,10 +107,30 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
         written.append((name, f"{name}.html"))
     (out_dir / "report.json").write_text(json.dumps(reports, indent=1))
     (out_dir / "index.html").write_text(_index(manifest, written, untraced, f"{op} · {case} · {regime}"))
-    dest = Path(repo) / "dev" / op / "roofline" / f"{str(manifest.get('build') or 'unknown')[:16]}-{case}-{regime}"
+    tag = f"{str(manifest.get('build') or 'unknown')[:16]}-{case}-{regime}" + ("" if target == "cand" else f"-{target}")
+    dest = Path(repo) / "dev" / op / "roofline" / tag
     dest.mkdir(parents=True, exist_ok=True)
     keep = ["index.html", "report.json", "manifest.json", *(f for _, f in written), *names]
     keep += ["inline.json"] if inline_path.exists() else []
     for f in keep:
         shutil.copyfile(out_dir / f, dest / f)
     return [dest / "index.html"] + [dest / f for _, f in written]
+
+
+def main(argv=None) -> list[Path]:
+    """Draw the pages of a fetched roofline job again: python -m kforge.roofline.run OP CAND OUT_DIR."""
+    ap = argparse.ArgumentParser(prog="python -m kforge.roofline.run", description=main.__doc__)
+    ap.add_argument("op")
+    ap.add_argument("cand", help="the kernel directory that was traced (its kernel.cu holds the stage marks)")
+    ap.add_argument("out", help="the job's local directory: result.json and the fetched tar")
+    ap.add_argument("--repo", default=str(PACKAGE_ROOT), help="where dev/<op>/roofline/ goes (default: this repo)")
+    a = ap.parse_args(argv)
+    res = json.loads((Path(a.out) / "result.json").read_text())
+    pages = build_pages(Path(a.repo), a.op, Path(a.cand), Path(a.out), res)
+    for p in pages:
+        print(f"page: {p}")
+    return pages
+
+
+if __name__ == "__main__":
+    main()

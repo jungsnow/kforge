@@ -178,3 +178,23 @@ def producer_consumer(tmp_path):
 def test_lds_link_crosses_a_barrier(tmp_path):
     tl = label(load_launch(producer_consumer(tmp_path)), parse_marks("kernel.cu", PC_SRC))
     assert tl.lds_links == [("x-to-lds", "mfma")]
+
+
+CHAIN_SRC = """\
+template <int B> float step(float acc) {
+  // @loop tile
+  return step<B + 1>(load(B) * acc);
+  // @end
+}
+"""
+
+
+def test_a_compile_time_chain_counts_its_passes_by_recursion_depth(tmp_path):
+    """k2's expert loop is a recursive template chain: unrolled, so the code never branches back; each step is one
+    more inline frame inside the loop's range."""
+    code = [("global_load_dword v1, v[2:3], off", 9, K, 0), ("global_load_dword v4, v[2:3], off", 9, K, 4),
+            ("global_load_dword v5, v[2:3], off", 9, K, 8)]
+    d = write_launch(tmp_path, [{"begin": 0, "end": 12, "events": [ev(c, 4 * c, 4) for c in range(3)]}], code)
+    frames = {4 * k: [(K, 3)] * (k + 1) + [(K, 40)] for k in range(3)}
+    lab = label(load_launch(d), parse_marks("kernel.cu", CHAIN_SRC), frames).waves[0]
+    assert lab.passes == [0, 1, 2]

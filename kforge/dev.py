@@ -43,6 +43,9 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
     for d in (cand, base):
         if not (d / "kernel.cu").exists():
             raise SystemExit(f"{d} has no kernel.cu")
+    if mode == "roofline":              # broken stage marks fail here, before any GPU time
+        from .roofline.marks import parse_marks
+        parse_marks("kernel.cu", (cand / "kernel.cu").read_text())
     op = load_op(repo, op_name)
     host = load_hosts(repo)[host_name]
     if not gate:
@@ -60,8 +63,12 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
         _report(mode, res, log, f"run {i + 1}/{n} " if n > 1 else "")
         if mode == "roofline":
             from .roofline import run as roofline
-            for page in roofline.build_pages(repo, op_name, cand, out, res):
-                log(f"page: {page}")
+            try:
+                for page in roofline.build_pages(repo, op_name, cand, out, res):
+                    log(f"page: {page}")
+            except Exception as e:  # noqa: BLE001 - the capture is on disk: say where, and how to draw it again
+                log(f"page build failed: {type(e).__name__}: {e}\nthe capture is in {out}; after a fix, draw it again "
+                    f"with: uv run python -m kforge.roofline.run {op_name} {cand} {out}")
         _ledger(repo, op_name, host_name, mode, cand, base, gate, res, out)
     return results
 

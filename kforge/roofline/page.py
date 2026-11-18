@@ -448,6 +448,8 @@ JS = r"""
   note('The replay follows the recorded control flow: a loop that polled N times in the trace polls N times in ' +
        'the prediction.');
   note('Workgroups are inferred (waves dispatched together on different SIMDs), not given by the trace.');
+  note('A // @loop mark numbers the passes of a loop that branches back or recurses through inline frames; a ' +
+       'fully unrolled loop shows as one pass.');
   if (rep.bad_groups) note(rep.bad_groups + ' workgroup(s) failed the barrier check: barriers not replayed for ' +
                            'them.', 'warn');
   rep.skipped.forEach(([w, why]) => note('Left out: ' + w + ': ' + why + '.', 'warn'));

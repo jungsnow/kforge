@@ -103,3 +103,20 @@ def test_unit_share():
     m = MODEL.replace(chip_bytes_per_us=2048000)
     assert unit_share(m, 1000.0, active_units=256) == pytest.approx(2048 / 256 / 1024)
     assert unit_share(MODEL, 1000.0, active_units=1) == 1.0
+
+
+def test_freeing_the_consumer_stage_keeps_the_wait_for_data():
+    """An s_waitcnt carries the line of the instruction that consumes the data: freeing that stage must not free the
+    wait for the load (the wait is charged to the load's stage)."""
+    a = prog([LOAD, "s_waitcnt vmcnt(0)", MFMA], waits={1: [0]}, stages=["weights", "mfma", "mfma"])
+    assert predict(*a, MODEL, free=frozenset({"mfma"})).end[0] == [4, 1004, 1004]
+    assert predict(*a, MODEL, free=frozenset({"weights"})).end[0] == [0, 4, 24]
+
+
+def test_only_sync_frees_a_barrier():
+    tl, lau = prog([["v_add_f32 v1, v2, v3", "s_barrier"], ["v_add_f32 v1, v2, v3"] * 10 + ["s_barrier"]],
+                   waves=[(0, 0), (1, 0)])
+    tl.waves[0].stages = ["act", "act"]
+    assert predict(tl, lau, MODEL, free=frozenset({"act"})).end[0][-1] == 44      # the barrier still waits for wave 1
+    p = predict(tl, lau, MODEL, free=frozenset({"sync"}))
+    assert p.end[0][-1] == 4 and p.end[1][-1] == 40

@@ -6,6 +6,7 @@ shader engine) and checked against barriers (the waves of a group leave each bar
 check is flagged; its barriers are not replayed and its LDS links are not drawn."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from .arcs import Arc, register_arcs, wait_arcs
@@ -127,7 +128,9 @@ def label(launch: Launch, marks: list[Mark], frames: dict[int, list[tuple[str, i
             co = code[c]
             fr = (frames or {}).get(co.vaddr) or [(co.file, co.line)]
             st, lp, ro = find(fr, marks, "stage"), find(fr, marks, "loop"), find(fr, marks, "role")
-            per_code[c] = (row_of(co.text), st.name if st else None, lp, ro.name if ro else None)
+            depth = sum(1 for f, n in fr if lp and os.path.basename(f) == os.path.basename(lp.file)
+                        and lp.first <= n <= lp.last) - 1 if lp else 0
+            per_code[c] = (row_of(co.text), st.name if st else None, lp, ro.name if ro else None, max(depth, 0))
         return per_code[c]
 
     labs, unknown, missing = [], set(), 0
@@ -135,7 +138,7 @@ def label(launch: Launch, marks: list[Mark], frames: dict[int, list[tuple[str, i
         rows, stages, passes, role = [], [], [], None
         count, last = {}, {}
         for e in w.events:
-            row, st, lp, ro = info(e.code)
+            row, st, lp, ro, depth = info(e.code)
             rows.append(row)
             stages.append(st)
             role = role or ro
@@ -145,7 +148,7 @@ def label(launch: Launch, marks: list[Mark], frames: dict[int, list[tuple[str, i
             if lp in last and e.code < last[lp]:
                 count[lp] = count.get(lp, 0) + 1
             last[lp] = e.code
-            passes.append(count.get(lp, 0))
+            passes.append(count.get(lp, 0) + depth)   # a recursive chain: one more inline frame in the range
         regs, unk = register_arcs(w, code)
         waits, miss = wait_arcs(w)
         unknown.update(unk)

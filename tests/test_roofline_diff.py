@@ -101,3 +101,10 @@ def test_report_is_plain_json_with_its_parameters():
     assert json.loads(json.dumps(rep)) == rep and rep["occupancy"] is None
     p = {x["name"]: x for x in rep["params"]}
     assert p["simd_share"]["value"] == [1.0, 1.5] and p["dirty_line_factor"]["from_target"]
+
+
+def test_if_free_ranks_the_memory_stage_above_the_consumer_whose_line_the_wait_carries():
+    tl, lau = prog([LOAD, "s_waitcnt vmcnt(0)", "v_mfma_f32_16x16x32_bf16 v[20:23], v[2:5], v[14:17], 0"],
+                   waits={1: [0]}, stages=["weights", "mfma", "mfma"])
+    st = {s["name"]: s for s in report(lau, tl, MODEL, 1.0)["roles"][0]["stages"]}
+    assert st["weights"]["if_free_gain"] > 900 and st["mfma"]["if_free_gain"] == 20
