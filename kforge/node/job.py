@@ -18,7 +18,8 @@ from pathlib import Path
 
 from . import gpu
 
-GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff", "counters", "power", "trace")
+GPU_MODES = ("quick", "bench", "explore", "confirm", "noise", "bakeoff", "counters", "power", "trace",
+             "roofline")
 LOCK_WAIT_S = {"quick": 420, "bench": 420,        # an agent's own jobs give up sooner than the run's evaluations
                "counters": 420, "power": 420, "trace": 420}
 RESERVED = ("job", "mode", "evaluator_sha", "started", "finished", "gpu")
@@ -142,6 +143,9 @@ def run(job_dir: Path, root: Path) -> dict:
             out = mod.evaluate(job)
             res.update({k: v for k, v in out.items() if k not in RESERVED})
             res["status"] = out.get("status", "ok")
+            prof = out.get("profile")
+            if isinstance(prof, dict) and prof.get("artifacts"):     # files in the job dir the Mac fetches
+                res["artifacts"] = [str(a) for a in prof["artifacts"]]
             if gate:
                 after = gpu.state(job.gpu)
                 res["gpu"]["after"] = after

@@ -1,9 +1,9 @@
-"""Readable output of the profiling job modes (counters, power, trace): the candidate next to its base."""
+"""Readable output of the profiling job modes (counters, power, trace, roofline): the candidate next to its base."""
 from __future__ import annotations
 
 from .node import att
 
-MODES = ("counters", "power", "trace")
+MODES = ("counters", "power", "trace", "roofline")
 
 
 def _pct(a, b) -> str:
@@ -68,10 +68,27 @@ def trace(prof: dict) -> str:
     return "\n".join(out)
 
 
+def roofline(prof: dict) -> str:
+    c = prof.get("cand") or {}
+    if c.get("error") and not c.get("launches"):
+        return f"roofline error: {c['error'][-800:]}"
+    same = {True: "same as the timed build", False: "DIFFERENT from the timed build"}.get(c.get("isa_same"), "unknown")
+    flag = c.get("debug_flag") or "the timed flags"
+    lines = [f"roofline capture of {c.get('case')} ({c.get('regime')} regime), traced build with {flag}: instruction "
+             f"stream {same}"]
+    for la in c.get("launches", []):
+        lines.append(f"  {la.get('kernel')} (dispatch {la.get('dispatch')}): {la.get('waves')} waves")
+    for k in c.get("untraced", []):
+        lines.append(f"  {k}: not traced (no wave on the traced compute unit)")
+    if c.get("error"):
+        lines.append(f"  error: {c['error'][-800:]}")
+    return "\n".join(lines)
+
+
 def render(mode: str, res: dict) -> str:
     if res.get("status") != "ok":
         return f"{mode} job {res.get('status')}: {str(res.get('reason'))[:2000]}"
     prof = res.get("profile")
     if prof is None:
         return f"{mode}: this op has no profiling support"
-    return {"counters": counters, "power": power, "trace": trace}[mode](prof)
+    return {"counters": counters, "power": power, "trace": trace, "roofline": roofline}[mode](prof)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import subprocess
 import time
@@ -14,10 +15,11 @@ from .transport import Transport, TransportError, make_transport
 
 PACKAGE_DIRS = ("kforge", "ops")
 DEADLINE_S = {"compile": 1200, "quick": 900, "bench": 900, "explore": 3600, "confirm": 3 * 3600, "noise": 3 * 3600,
-              "bakeoff": 6 * 3600, "counters": 2400, "power": 900, "trace": 3600}
+              "bakeoff": 6 * 3600, "counters": 2400, "power": 900, "trace": 3600, "roofline": 1800}
 POLL_FAILURES = 6           # consecutive failed polls before a job is given up (kubectl hiccups are common)
 SKIP = ("__pycache__", ".pytest_cache", "bakeoff", "scout")
 SKIP_PREFIX = ("repro-", "selftest-")          # outputs written next to checkpoints and ops
+ARTIFACT = re.compile(r"[A-Za-z0-9_.-]+")       # a file the job lists for fetching: a bare name in its job dir
 
 
 def package_files(repo: Path) -> dict:
@@ -137,9 +139,17 @@ def submit(repo: Path, op: Op, host: Host, job_id: str, mode: str, cand_dir: Pat
             rc, text, _ = t.run(f"tail -c 200000 {q}/{name}")
             if rc == 0:
                 (out_dir / name).write_text(text)
+        bad = None
+        for name in json.loads(raw).get("artifacts") or []:
+            if not isinstance(name, str) or not ARTIFACT.fullmatch(name) or name.startswith("."):
+                bad = name
+                break
+            (out_dir / name).write_bytes(t.fetch(f"{jd}/{name}"))
     except (TransportError, OSError, TimeoutError, subprocess.TimeoutExpired) as e:
         return {"status": "error", "reason": f"transport: {e}"}
     (out_dir / "result.json").write_bytes(raw)
+    if bad is not None:
+        return {"status": "error", "reason": f"the job listed an artifact that is not a bare file name: {bad!r}"}
     res = json.loads(raw)
     if res.get("evaluator_sha") != local_sha:
         return {"status": "invalid", "reason": f"evaluator drift: node {res.get('evaluator_sha')} != local {local_sha}"}

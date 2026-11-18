@@ -4,7 +4,8 @@ host, outside any run. Results print and go to dev/<op>/ledger.jsonl, so dev mea
 Modes: compile (ISA tables), check (edge suite + one trace case), bench (two cases, no fp32 reference, so it fits beside
 a co-tenant's memory; --repeats separate jobs), explore (every target case with the full check, as the loop's explore
 stage; one job timing --repeats passes), and the profilers counters (L2), power (watts and clock) and trace (thread
-trace summary), each for the candidate next to the base. Speedups are base time / candidate time: > 1 = faster.
+trace summary), each for the candidate next to the base, and roofline (the candidate's full thread trace, one HTML page
+per traced launch under dev/<op>/roofline/). Speedups are base time / candidate time: > 1 = faster.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from .config import load_hosts, load_op
 from .node import isa
 
 MODES = {"compile": "compile", "check": "quick", "bench": "bench", "explore": "explore",
-         "counters": "counters", "power": "power", "trace": "trace"}
+         "counters": "counters", "power": "power", "trace": "trace", "roofline": "roofline"}
 
 
 def _speedups(res: dict, target_only: bool) -> dict:
@@ -57,6 +58,10 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
                               node_repeats, poll_s=5, extra=extra)
         results.append(res)
         _report(mode, res, log, f"run {i + 1}/{n} " if n > 1 else "")
+        if mode == "roofline":
+            from .roofline import run as roofline
+            for page in roofline.build_pages(repo, op_name, cand, out, res):
+                log(f"page: {page}")
         _ledger(repo, op_name, host_name, mode, cand, base, gate, res, out)
     return results
 

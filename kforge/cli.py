@@ -172,6 +172,8 @@ def _profile_extra(a) -> dict:
         extra["cases"] = [c.strip() for c in a.cases.split(",") if c.strip()]
     if getattr(a, "seconds", None):
         extra["seconds"] = a.seconds
+    if getattr(a, "mode", None) == "roofline":
+        extra["regime"] = a.regime
     return extra
 
 
@@ -314,9 +316,12 @@ def parser() -> argparse.ArgumentParser:
     add("trace", cmd_profile("trace"), "(agent tool) thread-trace summary of yours and the parent (one case)",
         *tool, *prof)
     add("dev", cmd_dev, "fast dev loop outside any run: compile / check / bench / explore a kernel dir against another",
-        (("mode",), {"choices": ("compile", "check", "bench", "explore", "counters", "power", "trace")}), "cand",
-        "base", (("--op",), {"required": True}), (("--host",), {"required": True}),
+        (("mode",), {"choices": ("compile", "check", "bench", "explore", "counters", "power", "trace", "roofline")}),
+        "cand", "base", (("--op",), {"required": True}), (("--host",), {"required": True}),
         (("--repeats",), {"type": int, "default": 2}), *prof,
+        (("--regime",), {"choices": ("replay", "warm", "first"), "default": "replay",
+                         "help": "roofline: which call is traced: a call inside a replayed graph (replay), an eager "
+                                 "call after warm-up calls (warm), or the first call of the process (first)"}),
         (("--no-gate",), {"action": "store_true", "help": "skip the GPU idle gate (shared GPU: a rough signal only)"}))
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))

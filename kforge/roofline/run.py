@@ -1,0 +1,114 @@
+"""Mac side of `kforge dev roofline`: unpack the job's capture and write one page per traced launch.
+
+The tar a roofline job leaves (fetched by `evaluate.submit`) holds `manifest.json` (the capture's facts, the
+launches and the kernels that left no wave on the traced unit), `inline.json` (`{"<vaddr>": [[file, line], ...]}`,
+outermost frame first), one directory per launch in the decoder's format, and the `stats_*.csv` files. The pages,
+`report.json` and `index.html` go next to it and are copied to `dev/<op>/roofline/<build sha16>-<case>-<regime>/`."""
+from __future__ import annotations
+
+import html
+import json
+import shutil
+import tarfile
+from pathlib import Path
+
+from .diff import report
+from .marks import parse_marks
+from .model import load_model
+from .page import CSS, render
+from .predict import clock, predict, unit_share
+from .timeline import label
+from .trace import load_launch
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+MAX_UNITS = 256
+
+
+def _unpack(tar_path: Path, out_dir: Path) -> None:
+    """Extract every regular file and directory of the tar into out_dir; refuse any member that would leave it."""
+    root = out_dir.resolve()
+    with tarfile.open(tar_path, "r:*") as tar:
+        members = tar.getmembers()
+        for m in members:
+            target = (root / m.name).resolve()
+            if not (m.isfile() or m.isdir()) or (target != root and root not in target.parents):
+                raise ValueError(f"{tar_path.name}: member {m.name!r} leaves {out_dir} or is not a plain file")
+        for m in members:
+            target = root / m.name
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(m) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _model_path(repo: Path, arch: str) -> Path:
+    for root in (Path(repo), PACKAGE_ROOT):
+        p = root / "knowledge" / "machines" / f"{arch}.toml"
+        if p.exists():
+            return p
+    raise FileNotFoundError(f"no machine model knowledge/machines/{arch}.toml")
+
+
+def _resources(manifest: dict, kernel: str) -> dict | None:
+    res = manifest.get("resources") or {}
+    return next((v for k, v in sorted(res.items()) if kernel and kernel in k), None)
+
+
+def _index(manifest: dict, pages: list[tuple[str, str]], untraced: list[str], title: str) -> str:
+    esc = html.escape
+    facts = (f"case {manifest.get('case')}, regime {manifest.get('regime')}, traced build with "
+             f"{manifest.get('debug_flag') or 'the timed flags'}; instruction stream "
+             f"{'same as the timed build' if manifest.get('isa_same') else 'NOT checked equal to the timed build'}")
+    links = "".join(f'<li><a href="{esc(f)}">{esc(k)}</a></li>' for k, f in pages) or "<li>none</li>"
+    miss = "".join(f"<li><code>{esc(k)}</code>: not traced (no wave on the traced compute unit)</li>" for k in untraced)
+    err = f"<p>Capture note: {esc(str(manifest['error']))}</p>" if manifest.get("error") else ""
+    return (f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+            f"content=\"width=device-width, initial-scale=1\"><title>{esc(title)}</title><style>{CSS}</style></head>"
+            f"<body><main><h1>{esc(title)}</h1><p class=\"facts\">{esc(facts)}</p>{err}<h2>Traced launches</h2>"
+            f"<ul>{links}</ul>" + (f"<h2>Launches not traced</h2><ul>{miss}</ul>" if miss else "") +
+            "</main></body></html>")
+
+
+def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> list[Path]:
+    """Every page of one roofline job; returns the paths of the copies under dev/<op>/roofline/."""
+    out_dir = Path(out_dir)
+    names = (res.get("profile") or {}).get("artifacts") or res.get("artifacts") or []
+    if res.get("status") != "ok" or not names:
+        return []
+    for name in names:
+        _unpack(out_dir / name, out_dir)
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    inline_path = out_dir / "inline.json"
+    frames = {int(k): [(f, int(n)) for f, n in v] for k, v in json.loads(inline_path.read_text()).items()} \
+        if inline_path.exists() else {}
+    src = Path(cand) / "kernel.cu"
+    marks = parse_marks("kernel.cu", src.read_text()) if src.exists() else []
+    model = load_model(_model_path(repo, manifest.get("arch", "gfx950")))
+    case, regime = manifest.get("case", "case"), manifest.get("regime", "regime")
+    written, reports, untraced = [], {}, list(manifest.get("untraced") or [])
+    seen: dict[str, int] = {}
+    for la in manifest.get("launches") or []:
+        lau = load_launch(out_dir / la["dir"], kernel=la["kernel"])
+        if not lau.waves:
+            untraced.append(la["kernel"])
+            continue
+        seen[la["kernel"]] = seen.get(la["kernel"], 0) + 1
+        name = la["kernel"] if seen[la["kernel"]] == 1 else f"{la['kernel']}-{seen[la['kernel']]}"
+        tl = label(lau, marks, frames)
+        share = unit_share(model, clock(lau), min(int(la.get("grid") or MAX_UNITS), MAX_UNITS))
+        rep = report(lau, tl, model, share, _resources(manifest, la["kernel"]))
+        page = render(rep, tl, predict(tl, lau, model, share), f"{name} · {case} · {regime}", launch=lau)
+        (out_dir / f"{name}.html").write_text(page)
+        reports[name] = rep
+        written.append((name, f"{name}.html"))
+    (out_dir / "report.json").write_text(json.dumps(reports, indent=1))
+    (out_dir / "index.html").write_text(_index(manifest, written, untraced, f"{op} · {case} · {regime}"))
+    dest = Path(repo) / "dev" / op / "roofline" / f"{str(manifest.get('build') or 'unknown')[:16]}-{case}-{regime}"
+    dest.mkdir(parents=True, exist_ok=True)
+    keep = ["index.html", "report.json", "manifest.json", *(f for _, f in written), *names]
+    keep += ["inline.json"] if inline_path.exists() else []
+    for f in keep:
+        shutil.copyfile(out_dir / f, dest / f)
+    return [dest / "index.html"] + [dest / f for _, f in written]
