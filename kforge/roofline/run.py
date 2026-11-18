@@ -57,18 +57,23 @@ def _resources(manifest: dict, kernel: str) -> dict | None:
     return next((v for k, v in sorted(res.items()) if kernel and kernel in k), None)
 
 
-def _index(manifest: dict, pages: list[tuple[str, str]], untraced: list[str], title: str) -> str:
+def _index(manifest: dict, pages: list[tuple[str, str]], untraced: list[str], title: str,
+           left_out: list[tuple[str, list[tuple[str, str]]]] = ()) -> str:
     esc = html.escape
     facts = (f"case {manifest.get('case')}, regime {manifest.get('regime')}, traced build with "
              f"{manifest.get('debug_flag') or 'the timed flags'}; instruction stream "
              f"{'same as the timed build' if manifest.get('isa_same') else 'NOT checked equal to the timed build'}")
     links = "".join(f'<li><a href="{esc(f)}">{esc(k)}</a></li>' for k, f in pages) or "<li>none</li>"
     miss = "".join(f"<li><code>{esc(k)}</code>: not traced (no wave on the traced compute unit)</li>" for k in untraced)
+    gone = "".join(f"<li><code>{esc(k)}</code>: every traced wave was left out<ul>" +
+                   "".join(f"<li>{esc(w)}: {esc(why)}</li>" for w, why in waves) + "</ul></li>"
+                   for k, waves in left_out)
     err = f"<p>Capture note: {esc(str(manifest['error']))}</p>" if manifest.get("error") else ""
     return (f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
             f"content=\"width=device-width, initial-scale=1\"><title>{esc(title)}</title><style>{CSS}</style></head>"
             f"<body><main><h1>{esc(title)}</h1><p class=\"facts\">{esc(facts)}</p>{err}<h2>Traced launches</h2>"
-            f"<ul>{links}</ul>" + (f"<h2>Launches not traced</h2><ul>{miss}</ul>" if miss else "") +
+            f"<ul>{links}</ul>" + (f"<h2>Launches with every wave left out</h2><ul>{gone}</ul>" if gone else "") +
+            (f"<h2>Launches not traced</h2><ul>{miss}</ul>" if miss else "") +
             "</main></body></html>")
 
 
@@ -89,24 +94,28 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
     marks = parse_marks("kernel.cu", src.read_text()) if src.exists() and target == "cand" else []
     model = load_model(_model_path(repo, manifest.get("arch", "gfx950")))
     case, regime = manifest.get("case", "case"), manifest.get("regime", "regime")
-    written, reports, untraced = [], {}, list(manifest.get("untraced") or [])
+    written, reports, untraced, left_out = [], {}, list(manifest.get("untraced") or []), []
     seen: dict[str, int] = {}
     for la in manifest.get("launches") or []:
         lau = load_launch(out_dir / la["dir"], kernel=la["kernel"])
         if not lau.waves:
-            untraced.append(la["kernel"])
+            if lau.skipped:              # it had waves, and the decoder did not stitch any of them
+                left_out.append((la["kernel"], [(str(w), why) for w, why in lau.skipped]))
+            else:
+                untraced.append(la["kernel"])
             continue
         seen[la["kernel"]] = seen.get(la["kernel"], 0) + 1
         name = la["kernel"] if seen[la["kernel"]] == 1 else f"{la['kernel']}-{seen[la['kernel']]}"
         tl = label(lau, marks, frames)
         share = unit_share(model, clock(lau), min(int(la.get("grid") or MAX_UNITS), MAX_UNITS))
         rep = report(lau, tl, model, share, _resources(manifest, la["kernel"]))
+        rep["stages_by"] = "inline chain" if frames else "innermost line"
         page = render(rep, tl, predict(tl, lau, model, share), f"{name} · {case} · {regime}", launch=lau)
         (out_dir / f"{name}.html").write_text(page)
         reports[name] = rep
         written.append((name, f"{name}.html"))
     (out_dir / "report.json").write_text(json.dumps(reports, indent=1))
-    (out_dir / "index.html").write_text(_index(manifest, written, untraced, f"{op} · {case} · {regime}"))
+    (out_dir / "index.html").write_text(_index(manifest, written, untraced, f"{op} · {case} · {regime}", left_out))
     tag = f"{str(manifest.get('build') or 'unknown')[:16]}-{case}-{regime}" + ("" if target == "cand" else f"-{target}")
     dest = Path(repo) / "dev" / op / "roofline" / tag
     dest.mkdir(parents=True, exist_ok=True)

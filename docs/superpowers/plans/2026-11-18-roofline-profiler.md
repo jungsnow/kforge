@@ -981,10 +981,16 @@ def test_checkpoint_marks_parse_and_cover_every_kernel():
   `unit_bytes_per_us` and `first_load_ns` doubled, and assert `error(samples, fitted) < 0.02`.
 
 - [ ] **Step 3: Check the debug flag (node, no GPU).** `uv run kforge dev compile` builds; then on the node build the
-  traced copy and compare: the timed and traced `isa_sha` must be equal, and `llvm-symbolizer --inlines` on a load's
-  address must print two frames (`ntload`, then its caller). If `-gline-tables-only` fails either test, try `-gmlt`,
-  then `-g1`. If none passes, set `roofline_debug_flags = []`, move the marks of Task 11 into the helpers, and record
-  on the page "stages by helper". Write the result to `CALIBRATION.md`.
+  traced copy and compare: the timed and traced `insn_sha` (`kforge/node/inline.py`: the device instructions alone,
+  without directives, labels and debug sections; `isa_sha` differs for every line-table build and is only recorded)
+  must be equal, and `llvm-symbolizer --inlines` on a load's address in the linked `.out` must print two frames
+  (`ntload`, then its caller); the capture also checks that the chains reproduce the decoder's own source lines
+  (manifest `inline_match`, at least 0.9). If `-gline-tables-only` fails either test, try `-gmlt`, then `-g1`.
+  If no flag gives inline chains with an unchanged instruction stream, keep a line-table flag whose instruction stream
+  is unchanged and drop only the inline chains: the page then says "stages by innermost line", and marks inside the
+  helpers give the stages (move the marks of Task 11 there). `roofline_debug_flags = []` is the last resort, only when
+  every line-table flag changes the instruction stream: then no line, and so no stage, is known. Write the result to
+  `CALIBRATION.md`.
 
 - [ ] **Step 4: Check the replay regime (GPU, 2 runs).** Run `kforge dev roofline CAND CAND --cases T1 --regime replay`.
   Pass: the manifest lists `k1_*` and `k2_*` with waves and the page's clock is within 3 % of the `amd-smi` clock.
@@ -993,7 +999,9 @@ def test_checkpoint_marks_parse_and_cover_every_kernel():
   record it.
 
 - [ ] **Step 5: Capture the pure read (GPU, 12 runs).** `floor@256`, `floor@512`, `floor@1024`, `floor@2048` at cases
-  T1, T4 and T16, regime of Step 4. Keep the six with gx 256 and 1024 for fitting; hold out gx 512 and 2048.
+  T1, T4 and T16, regime of Step 4. Keep the six with gx 256 and 1024 for fitting; hold out gx 512 and 2048. A case
+  names the pure read with the alias form, e.g. `kforge dev roofline CAND CAND --cases T1::floor@512,T4::floor@512`
+  (one job per case; the pages go to `dev/glm53moe/roofline/<build>-<case>-<regime>-floor@512/`).
 
 - [ ] **Step 6: Fit and report.** Run `fit_memory` on the six, write the fitted values with source
   `pure read, <node>, <date>` into `gfx950.toml`, and write to `CALIBRATION.md` the error on the fitting set and on

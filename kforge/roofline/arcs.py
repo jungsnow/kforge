@@ -77,20 +77,38 @@ def wait_arcs(wave: Wave) -> tuple[list[Arc], int]:
     return arcs, missing
 
 
+def _arrivals(wave: Wave, waits: list[Arc]) -> dict[int, int]:
+    """src -> the end of the first wait that covers it, cached per arc list like `_by_dst`."""
+    key = id(waits) ^ 0x5A5A5A5A
+    hit = _INDEX.get(key)
+    if hit and hit[0] is waits and hit[1] == len(waits):
+        return hit[2]
+    out: dict[int, int] = {}
+    for a in waits:
+        end = wave.events[a.dst].end
+        out[a.src] = min(out.get(a.src, end), end)
+    if len(_INDEX) > 64:
+        _INDEX.clear()
+    _INDEX[key] = (waits, len(waits), out)
+    return out
+
+
 def arrival(wave: Wave, waits: list[Arc], idx: int) -> int | None:
     """The end of the first wait that covers event idx: when its data had arrived, as the wave saw it."""
-    ends = [wave.events[a.dst].end for a in waits if a.src == idx]
-    return min(ends) if ends else None
+    return _arrivals(wave, waits).get(idx)
 
 
-def ready(wave: Wave, regs: list[Arc], idx: int) -> int:
-    """The end of the last register producer of event idx; the wave's begin if it has none."""
+def ready(wave: Wave, regs: list[Arc], idx: int, waits: list[Arc] | None = None) -> int:
+    """When the inputs of event idx were there: the end of its last register producer, or, with `waits`, the arrival
+    of a producer that a wait covers (a load's data comes when the wait sees it, not when the load issues); the
+    wave's begin if it has no producer."""
     srcs = _by_dst(regs).get(idx, [])
-    return max((wave.events[s].end for s in srcs), default=wave.begin)
+    arr = _arrivals(wave, waits) if waits is not None else {}
+    return max((arr.get(s, wave.events[s].end) for s in srcs), default=wave.begin)
 
 
-def slack(wave: Wave, regs: list[Arc], idx: int) -> int:
-    return max(0, wave.events[idx].start - ready(wave, regs, idx))
+def slack(wave: Wave, regs: list[Arc], idx: int, waits: list[Arc] | None = None) -> int:
+    return max(0, wave.events[idx].start - ready(wave, regs, idx, waits))
 
 
 def chain(wave: Wave, code: list[Code], regs: list[Arc], idx: int) -> list[int]:

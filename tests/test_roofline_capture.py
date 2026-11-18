@@ -128,6 +128,7 @@ def test_an_artifact_name_with_a_path_is_refused(repo, tmp_path, name):
 
 def test_the_roofline_mode_is_wired():
     assert "roofline" in job.GPU_MODES and evaluate.DEADLINE_S["roofline"] == 1800
+    assert job.LOCK_WAIT_S["roofline"] == 900
     assert dev.MODES["roofline"] == "roofline" and "roofline" in profile.MODES
 
 
@@ -146,7 +147,7 @@ def test_node_job_copies_the_profile_artifacts(tmp_path, monkeypatch):
     assert res["status"] == "ok" and res["artifacts"] == ["roofline_cand.tar"]
 
 
-def packed_job(tmp_path, launches, untraced, cand_marks=True):
+def packed_job(tmp_path, launches, untraced, cand_marks=True, unstitched=()):
     """A job directory as `submit` leaves it: the fetched tar of manifest, inline chains and launch directories."""
     stage = tmp_path / "stage"
     code = [("global_load_dwordx4 v[2:5], v[6:7], off", 3, "/node/w/kernel.cu", 0x100),
@@ -155,8 +156,8 @@ def packed_job(tmp_path, launches, untraced, cand_marks=True):
     for n, k in enumerate(launches):
         name = f"ui_output_agent_1_dispatch_{n + 7}"
         write_launch(stage / name, [{"simd": s, "begin": 0, "end": 1100, "waits": {1: [0]},
-                                     "events": [(0, 4, 0, 4, 0), (4, 9, 900, 1000, 1), (1004, 11, 0, 4, 2)]}
-                                    for s in range(2)], code)
+                                     "events": [(0, 4, 0, 4, 0), (4, 9, 900, 1000, 1), (1004, 11, 0, 4, 2)],
+                                     "stitched": k not in unstitched} for s in range(2)], code)
         entries.append({"kernel": k, "dispatch": n + 7, "dir": name, "waves": 2, "grid": 128})
     manifest = {"case": "T1", "regime": "replay", "isa_same": True, "debug_flag": "-gline-tables-only",
                 "launches": entries, "untraced": untraced, "error": None, "build": "0123456789abcdef0000",
@@ -301,3 +302,47 @@ def test_pages_can_be_rebuilt_from_a_job_directory(tmp_path):
     (out / "result.json").write_text(json.dumps({"status": "ok", "profile": {"artifacts": ["roofline_cand.tar"]}}))
     pages = run.main(["glm53moe", str(cand), str(out), "--repo", str(tmp_path / "repo")])
     assert sorted(p.name for p in pages) == ["index.html", "k1_i512_t1.html"]
+
+
+def test_a_launch_whose_waves_were_all_left_out_is_named_with_its_waves(tmp_path):
+    out, cand = packed_job(tmp_path, launches=["k1_i512_t1", "k2_i512_n1"], untraced=["kx0_s9"],
+                           unstitched=("k2_i512_n1",))
+    pages = run.build_pages(tmp_path / "repo", "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": [
+        "roofline_cand.tar"]}})
+    index = (out / "index.html").read_text()
+    assert sorted(p.name for p in pages) == ["index.html", "k1_i512_t1.html"]
+    assert "k2_i512_n1" in index and "SE0 SIMD1 slot0 wave0: not fully stitched" in index
+    assert index.index("kx0_s9") > index.index("Launches not traced")
+    assert "k2_i512_n1" not in index[index.index("Launches not traced"):]
+
+
+def test_dev_roofline_runs_one_job_per_case(tmp_path, monkeypatch):
+    out, cand = packed_job(tmp_path, launches=["k1_i512_t1"], untraced=[])
+    calls = []
+
+    def submit(repo, op, host, tag, mode, cand_dir, base, out_dir, cases, repeats, **kw):
+        calls.append(kw["extra"])
+        return {"status": "error", "reason": "fake"}
+
+    _dev_env(monkeypatch, tmp_path, submit)
+    lines = []
+    res = dev.run(tmp_path, "glm53moe", "h", "roofline", cand, cand, log=lines.append,
+                  extra={"cases": ["T1", "T16", "T64"], "regime": "first"})
+    assert [c["cases"] for c in calls] == [["T1"], ["T16"], ["T64"]] and len(res) == 3
+    assert all(c["regime"] == "first" for c in calls)
+
+
+@pytest.mark.parametrize("chains, says", [({str(0x100): [["/node/w/kernel.cu", 3]]}, "stages by inline chain"),
+                                          ({}, "stages by innermost line")])
+def test_the_page_says_how_stages_were_found(tmp_path, chains, says):
+    out, cand = packed_job(tmp_path, launches=["k1_i512_t1"], untraced=[])
+    stage = tmp_path / "restage"
+    with tarfile.open(out / "roofline_cand.tar") as tar:
+        tar.extractall(stage, filter="data")
+    (stage / "inline.json").write_text(json.dumps(chains))
+    with tarfile.open(out / "roofline_cand.tar", "w:gz") as tar:
+        for p in sorted(stage.iterdir()):
+            tar.add(p, arcname=p.name)
+    run.build_pages(tmp_path / "repo", "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": [
+        "roofline_cand.tar"]}})
+    assert says in (out / "k1_i512_t1.html").read_text().lower()

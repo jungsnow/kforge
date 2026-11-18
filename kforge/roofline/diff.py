@@ -143,7 +143,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share: float, resources: 
                 if lab.rows[e] == "memory" and mem_kind(text) == "store":
                     has_store.add(key(lab, e))
                 if lab.rows[e] == "memory" and is_load(text):         # vector loads: what a prefetch can move
-                    reo[key(lab, e)] = reo.get(key(lab, e), 0) + slack(lab.wave, lab.regs, e)
+                    reo[key(lab, e)] = reo.get(key(lab, e), 0) + slack(lab.wave, lab.regs, e, lab.waits)
                 if lab.rows[e] == "wait" and srcs.get(e):
                     src = max(srcs[e], key=lambda s: (ev[s].start, s))
                     if is_load(launch.code[ev[src].code].text) and is_chained(lab.wave, launch.code, lab.regs, src):

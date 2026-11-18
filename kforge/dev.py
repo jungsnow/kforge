@@ -50,11 +50,16 @@ def run(repo: Path, op_name: str, host_name: str, mode: str, cand: Path, base: P
     host = load_hosts(repo)[host_name]
     if not gate:
         host = dataclasses.replace(host, gate=False)
-    # bench: one timing pass per job, so --repeats separate jobs; explore: one job timing --repeats passes.
+    # bench: one timing pass per job, so --repeats separate jobs; explore: one job timing --repeats passes;
+    # roofline: one job per case.
     n = repeats if mode == "bench" else 1
     node_repeats = repeats if mode == "explore" else 1
+    extras = [extra] * n
+    if mode == "roofline" and len((extra or {}).get("cases") or []) > 1:
+        extras = [dict(extra, cases=[c]) for c in extra["cases"]]
+        n = len(extras)
     results = []
-    for i in range(n):
+    for i, extra in enumerate(extras):
         tag = f"dev-{mode}-{cand.name}-{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
         out = _out_dir(repo, op_name, cand, tag)
         res = evaluate.submit(repo, op, host, tag, MODES[mode], cand, base, out, list(op.target_cases),

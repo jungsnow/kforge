@@ -74,3 +74,13 @@ def test_chain_runs_back_to_the_kernel_argument():
     regs, _ = register_arcs(WAVE, CODE)
     assert chain(WAVE, CODE, regs, 5) == [5, 4, 2, 1, 0]
     assert is_chained(WAVE, CODE, regs, 5) and not is_chained(WAVE, CODE, regs, 2)
+
+
+def test_a_load_whose_address_comes_from_a_load_is_ready_when_that_data_arrives():
+    code = [c("global_load_dword v2, v[6:7], off"), c("s_waitcnt vmcnt(0)"),
+            c("global_load_dwordx4 v[10:13], v[2:3], off")]
+    w = W(code, waits={1: [0]}, times=[(0, 4), (4, 396), (500, 4)])
+    regs, _ = register_arcs(w, code)
+    waits, _ = wait_arcs(w)
+    assert ready(w, regs, 2) == 4                          # without the wait arcs: the producer's issue end
+    assert ready(w, regs, 2, waits) == 400 and slack(w, regs, 2, waits) == 100
