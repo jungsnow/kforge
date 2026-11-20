@@ -239,8 +239,8 @@ The model is of one compute unit:
 
 - four SIMDs; a wave issues one instruction at a time; waves on one SIMD share its issue capacity;
 - a memory pipeline for vector loads and stores: a window of loads in flight per wave, a byte rate for the unit,
-  completion in issue order per wave, a start-up latency for the first data-carrying load, a separate cost for
-  dirty lines, and near-zero cost for a `hot` load;
+  completion in issue order per wave, a start-up latency for the first data-carrying load, whatever it reads, a
+  separate cost for dirty lines, and near-zero cost for a later `hot` load;
 - the unit's byte rate is the smaller of its rate alone and its fair share of the chip stream; the share is one
   number per launch, computed from the launch's grid and bytes and shown on the page;
 - LDS operations of one wave complete one latency apart, and the latency grows with the number of waves of the

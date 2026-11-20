@@ -5,7 +5,7 @@ The replay keeps every dependency the trace shows (waits, barriers, the load win
 wave's instructions in their recorded order; it does not use the trace's times except each wave's begin. It follows
 the recorded control flow: a loop that polled N times in the trace polls N times here. The memory stream belongs to one
 compute unit, so each batch (overlapping waves of one shader engine) is replayed on its own, from time zero at its
-earliest begin. LDS operations of one wave complete one latency apart; the latency grows with the number of waves of
+earliest begin; inside it, waves that followed each other in one slot follow each other. LDS operations of one wave complete one latency apart; the latency grows with the number of waves of
 the workgroup that use LDS (1, up to 4, more)."""
 from __future__ import annotations
 
@@ -90,7 +90,24 @@ def _lds_index(tl: Timeline, batch: list[int]) -> dict[int, int]:
 
 
 def _simd_counts(tl: Timeline, batch: list[int]) -> Counter:
-    return Counter((tl.waves[i].wave.id.se, tl.waves[i].wave.id.simd) for i in batch)
+    """Per (se, simd): the distinct slots of the batch on it. Waves that follow each other in one slot never share the
+    SIMD with each other."""
+    return Counter((se, simd) for se, simd, _ in {(tl.waves[i].wave.id.se, tl.waves[i].wave.id.simd,
+                                                       tl.waves[i].wave.id.slot) for i in batch})
+
+
+def _generations(tl: Timeline, batch: list[int]) -> tuple[list[int], dict[int, int]]:
+    """(the first wave of each slot, {wave: the next wave of its slot}), slots ordered by recorded begin."""
+    slots: dict[tuple, list[int]] = {}
+    for i in batch:
+        w = tl.waves[i].wave
+        slots.setdefault((w.id.se, w.id.simd, w.id.slot), []).append(i)
+    firsts, nxt = [], {}
+    for members in slots.values():
+        members.sort(key=lambda i: (tl.waves[i].wave.begin, i))
+        firsts.append(members[0])
+        nxt.update(zip(members, members[1:]))
+    return firsts, nxt
 
 
 def predict(tl: Timeline, launch: Launch, model: Model, share: float = 1.0,
@@ -124,13 +141,24 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
     prev_lds = dict.fromkeys(batch, None)
     drain = dict.fromkeys(batch, 0.0)          # the latest done of a wave's stores: its last event ends no earlier
     lds_at = _lds_index(tl, batch)
-    first_cold = dict.fromkeys(batch, True)
+    first_load = dict.fromkeys(batch, True)    # the wave's first vector load pays the start-up latency
     nbar = dict.fromkeys(batch, 0)
     arrived: dict[tuple[int, int], list[tuple[int, float]]] = {}
     unit = {"stream": 0.0}
-    heap = [(float(tl.waves[i].wave.begin - t0), i) for i in batch]
+    firsts, nxt = _generations(tl, batch)
+    heap = [(float(tl.waves[i].wave.begin - t0), i) for i in firsts]
     heapq.heapify(heap)
     blocked: set[int] = set()
+
+    def go_on(i: int, at: float):
+        """Wave i may issue again at `at`; when it has run its last event, the next wave of its slot enters after
+        the dispatch gap the trace shows between the two."""
+        if pos[i] < len(tl.waves[i].rows):
+            heapq.heappush(heap, (at, i))
+        elif i in nxt:
+            j = nxt[i]
+            gap = max(0, tl.waves[j].wave.begin - tl.waves[i].wave.end)
+            heapq.heappush(heap, (at + gap, j))
 
     def last(i: int, e: int, fin: float) -> float:
         """A wave's last event ends when its stores have drained."""
@@ -150,7 +178,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             split[i]["barrier"] += fin - (t + cs.issue["barrier"] * fac[i])
             pos[i] += 1
             blocked.discard(i)
-            heapq.heappush(heap, (fin, i))
+            go_on(i, fin)
 
     while heap or blocked:
         if not heap:                      # a group whose waves never all arrive: release what arrived
@@ -160,7 +188,8 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
         t, i = heapq.heappop(heap)
         lab: Labelled = tl.waves[i]
         e = pos[i]
-        if e >= len(lab.rows):
+        if e >= len(lab.rows):              # a wave with no events: finished as it starts
+            go_on(i, t)
             continue
         row, f = lab.rows[e], fac[i]
         c = lab.wave.events[e].code
@@ -170,7 +199,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             start[i][e], end[i][e] = t, last(i, e, t)
             done[i][e] = end[i][e]
             pos[i] += 1
-            heapq.heappush(heap, (end[i][e], i))
+            go_on(i, end[i][e])
             continue
         if row == "barrier" and lab.group not in bad and lab.group >= 0:
             k = nbar[i]
@@ -194,14 +223,15 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 q = inflight[i]
                 while q and q[0] <= t:
                     q.popleft()
-                if len(q) >= cs.window:
-                    s = q.popleft()
-                    fin = s + cs.issue["memory"] * f
+                if len(q) >= cs.window:          # stalled at issue: come back when the oldest load returns, so the
+                    split[i]["stalled_at_issue"] += q[0] - t     # stream serves other waves' earlier requests first
+                    heapq.heappush(heap, (q[0], i))
+                    continue
                 hot = tl.mem.get(lab.stages[e] or "") == "hot"
-                lat = cs.hot if hot else (cs.first if first_cold[i] else cs.latency)
+                lat = cs.first if first_load[i] else cs.hot if hot else cs.latency
+                first_load[i] = False
                 d = fin + lat
                 if not hot:
-                    first_cold[i] = False
                     unit["stream"] = max(unit["stream"], s) + nbytes / cs.rate
                     d = max(d, unit["stream"])
                 if prev_done[i] is not None:
@@ -228,7 +258,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
         d = max(d, fin)
         start[i][e], end[i][e], done[i][e] = s, fin, d
         pos[i] += 1
-        heapq.heappush(heap, (fin, i))
+        go_on(i, fin)
 
 
 def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: float = 1.0) -> dict[str, float]:

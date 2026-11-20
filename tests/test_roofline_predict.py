@@ -35,9 +35,25 @@ def test_a_full_window_stalls_the_next_load_at_issue():
     assert p.start[0][2] == 1004 and p.wait_split[0]["stalled_at_issue"] == 1004 - 8
 
 
-def test_hot_loads_use_the_hot_latency():
-    p = predict(*prog([LOAD], stage="x", mem={"x": "hot"}), MODEL)
-    assert p.done[0][0] == 104
+def test_hot_loads_after_the_first_use_the_hot_latency():
+    p = predict(*prog([LOAD, LOAD], stages=[None, "x"], mem={"x": "hot"}), MODEL.replace(first_load_ns=0))
+    assert p.done[0] == [4, 108]                    # the second vector load is hot: end 8 + hot_load 100
+
+
+def test_the_first_vector_load_pays_the_start_up_latency_whatever_it_reads():
+    """HEADROOM.md section 3: the first data-carrying load of a kernel takes about 1.0 us, whatever it reads."""
+    p = predict(*prog([LOAD, "s_waitcnt vmcnt(0)", LOAD], waits={1: [0]}, stages=["x", None, None],
+                      mem={"x": "hot"}), MODEL)
+    assert p.done[0][0] == 4 + 1000 and p.done[0][2] == 1008 + 200      # then a cold load at load_latency
+
+
+def test_a_load_held_by_a_full_window_does_not_take_the_stream_ahead_of_time():
+    """Wave A's second load waits for its first (window 1); wave B issues its load in between and must be served
+    first."""
+    m = MODEL.replace(load_window=1, first_load_ns=0, load_latency_ns=0, load_gap_ns=0)
+    p = predict(*prog([[LOAD, LOAD], [ADD] * 12 + [LOAD]], waves=[(0, 0), (1, 0)]), m, share=0.01)
+    assert p.done[0][0] == 100 and p.done[1][-1] == 200 and p.done[0][1] == 300
+    assert p.start[0][1] == 100 and p.wait_split[0]["stalled_at_issue"] == 100 - 4
 
 
 def test_scalar_loads_use_the_hot_latency_and_leave_the_first_cold_load_alone():
@@ -183,3 +199,20 @@ def test_no_single_resource_bound_exceeds_the_replay(texts, waves, waits, share)
     p = predict(tl, lau, MODEL, share)
     for batch in tl.batches:
         assert max(bounds(tl, lau, MODEL, batch, share).values()) <= _span(p, batch) + 1
+
+
+def test_waves_that_follow_each_other_in_a_slot_follow_each_other_in_the_replay():
+    """X then Y in one slot (Y began 10 cycles after X ended in the trace); Z in another slot overlaps both."""
+    tl, lau = prog([[ADD] * 2, [ADD] * 2, [ADD] * 40], waves=[(0, 0), (0, 0), (1, 0)], begins=[0, 110, 0])
+    lau.waves[0].end = 100                            # X ran longer on the hardware than the model says
+    assert len(tl.batches) == 1 and sorted(tl.batches[0]) == [0, 1, 2]
+    p = predict(tl, lau, MODEL)
+    assert p.end[0] == [4, 8] and p.start[1][0] == 8 + 10
+
+
+def test_the_simd_share_counts_slots_not_waves():
+    m = MODEL.replace(simd_share=(1.0, 1.5, 2.0, 3.0))
+    tl, lau = prog([[ADD], [ADD], [ADD], [ADD], [ADD] * 40], waves=[(0, 0), (0, 1), (0, 0), (0, 1), (1, 0)],
+                   begins=[0, 0, 20, 20, 0])
+    p = predict(tl, lau, m)
+    assert [e[0] for e in p.end[:4]] == [6, 6, 6 + 16 + 6, 6 + 16 + 6]    # f for 2 slots; recorded gap 20 - 4 = 16

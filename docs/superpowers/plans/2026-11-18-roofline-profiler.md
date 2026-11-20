@@ -613,9 +613,19 @@ def test_a_full_window_stalls_the_next_load_at_issue():
     p = predict(*prog(["global_load_dwordx4 v[2:5], v[6:7], off"] * 3), MODEL)       # window 2
     assert p.start[0][2] == 1004 and p.wait_split[0]["stalled_at_issue"] == 1004 - 8
 
-def test_hot_loads_use_the_hot_latency():
-    p = predict(*prog(["global_load_dwordx4 v[2:5], v[6:7], off"], stage="x", mem={"x": "hot"}), MODEL)
-    assert p.done[0][0] == 104
+def test_hot_loads_after_the_first_use_the_hot_latency():
+    p = predict(*prog(["global_load_dwordx4 v[2:5], v[6:7], off"] * 2, stages=[None, "x"], mem={"x": "hot"}),
+                MODEL.replace(first_load_ns=0))
+    assert p.done[0] == [4, 108]
+
+def test_the_first_vector_load_pays_the_start_up_latency_whatever_it_reads():
+    # first load hot: done = end + first_load; a cold load after its wait uses load_latency
+
+def test_a_load_held_by_a_full_window_does_not_take_the_stream_ahead_of_time():
+    # window 1: wave B's load, issued between wave A's two loads, is served by the stream before A's second load
+
+def test_waves_that_follow_each_other_in_a_slot_follow_each_other_in_the_replay():
+    # Y starts at X's predicted end + the recorded gap; the SIMD share counts slots, not waves
 
 def test_the_byte_rate_limits_a_long_stream():
     p = predict(*prog(["global_load_dwordx4 v[2:5], v[6:7], off"] * 64), MODEL.replace(load_window=64, load_gap_ns=0), share=0.01)
@@ -669,14 +679,18 @@ def test_unit_share():
 - [ ] **Step 2: Run** `uv run pytest tests/test_roofline_predict.py -v`. Expected: FAIL, import error.
 
 - [ ] **Step 3: Implement `predict`** as one event loop over all waves, always advancing the wave whose next issue
-  time is smallest (ties by wave index), so shared resources are taken in time order. Every wave starts at its
-  recorded begin minus the earliest begin of its batch. For the next instruction of a wave at time `t`, with
-  `f = simd_share[min(n, len) - 1]` where `n` is the number of waves of the batch on its SIMD:
+  time is smallest (ties by wave index), so shared resources are taken in time order: an event is processed only at
+  the time it can start. Inside a batch, the waves of each `(se, simd, slot)` follow each other in recorded-begin
+  order: the first wave of a slot starts at its recorded begin minus the earliest begin of its batch; a later wave
+  enters when its predecessor in the slot has finished its last event, at the predecessor's predicted end
+  `+ max(0, its recorded begin - the predecessor's recorded end)` (the recorded dispatch gap); a wave with no events
+  is finished as it starts. Barriers release a workgroup's waves as below. For the next instruction of a wave at time
+  `t`, with `f = simd_share[min(n, len) - 1]` where `n` is the number of distinct slots of the batch on its SIMD:
 
   | Row | Start | End (wave may issue again) | Done (data available) |
   |---|---|---|---|
   | alu, control | `t` | `start + issue * f` | end |
-  | memory, load | `t`, or the done time of its oldest load in flight when `load_window` loads are in flight | `start + issue_memory * f` | First the unit's stream serves it: `stream_free = max(stream_free, start) + bytes / rate`. Done is the largest of: `end + latency`; the wave's previous load's done `+ load_gap`; `stream_free`. Latency is `first_load` for the wave's first cold load, `hot_load` for a hot stage, else `load_latency` |
+  | memory, load | `t`; when `load_window` loads are in flight the event is not processed: the wave goes back on the heap at the done time of its oldest load in flight (that wait is `stalled_at_issue`), so the stream serves other waves' earlier requests first | `start + issue_memory * f` | First the unit's stream serves it (not a hot load): `stream_free = max(stream_free, start) + bytes / rate`. Done is the largest of: `end + latency`; the wave's previous load's done `+ load_gap`; `stream_free`. Latency is `first_load` for the wave's first vector load, hot or cold (HEADROOM.md section 3: the first data-carrying load takes about 1.0 us whatever it reads), then `hot_load` for a hot stage, else `load_latency` |
   | memory, store | `t` | `start + issue_memory * f` | `stream_free = max(stream_free, start) + bytes * dirty_line_factor / rate`; done = `max(end, stream_free)`. The wave's last event ends no earlier than the largest done of its stores (the wave drains its stores); a wait with a wait arc from a store ends at its done |
   | lds | `t` | `start + issue_lds * f` | `max(end, the wave's previous LDS done) + lds_read` or `lds_write`, at the index of the waves of its workgroup in the batch that use LDS (0: one, 1: 2 to 4, 2: more; 0 without a workgroup; a scalar value is the same at every index) |
   | mfma | `t` | `start + mfma * f` | end |
@@ -684,7 +698,7 @@ def test_unit_share():
   | barrier | `t` | the largest arrival `t` of the same-numbered barrier in its workgroup, `+ issue_barrier * f`; in a bad group, `t + issue_barrier * f` | end |
 
   `rate = bytes_per_cycle("unit_bytes_per_us") * share`. A scalar `s_load` is a memory load with latency `hot_load`
-  that does not count as the first cold load and does not use the window. An instruction of a stage in `free` has
+  that does not count as the wave's first vector load and does not use the window. An instruction of a stage in `free` has
   start = end = done = `t` (a free LDS instruction does not move the wave's previous LDS done). Time spent between `t` and start goes to `stalled_at_issue`; time a wait or a barrier
   ends after its own issue goes to `waiting_for_data` or `barrier`. Round times to whole cycles at the end.
 
@@ -698,7 +712,7 @@ def test_unit_share():
   above predicted: the model is inconsistent for this role" when it does not hold, and never clamps. `unit_share` =
   `chip_bytes_per_us / active_units / unit_bytes_per_us`, capped at 1.0.
 
-- [ ] **Step 5: Run** the tests. Expected: 18 passed.
+- [ ] **Step 5: Run** the tests. Expected: 21 passed.
 
 - [ ] **Step 6: Checkpoint.** `uv run pytest -q` passes.
 
