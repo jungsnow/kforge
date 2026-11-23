@@ -370,3 +370,79 @@ def test_roofline_traces_the_pure_read_when_the_case_names_the_floor(ne, tmp_pat
     cmd = ran[0]
     assert cmd[cmd.index("--kernel-include-regex") + 1] == "kf_floor_read" and cmd[-4:-2] == ["floor@512", "T1"]
     assert c["launches"][0]["kernel"] == "kf_floor_read"
+
+
+def _foreign_job(tmp_path, **kw):
+    import types
+    d = dict(cfg={"att_decoder": "/opt/att", "optests": "/o"}, extra={"cases": ["T1::floor@256"]}, arch="gfx942",
+             op_arch="gfx950", machine="mi325x", dir=tmp_path, cand=tmp_path, inc=tmp_path, work=tmp_path,
+             mode="roofline")
+    d.update(kw)
+    return types.SimpleNamespace(**d)
+
+
+def _fake_node(ne, tmp_path, monkeypatch):
+    """Builds and traced runs that touch no compiler and no GPU; returns the list of (source, extra flags) built."""
+    from pathlib import Path
+    sys.path.insert(0, str(REPO / "tests"))
+    from roofline_util import write_launch
+    from kforge.node import hipext
+    built = []
+
+    def fake_build(job, src_dir, source="kernel.cu", extra=()):
+        built.append((source, tuple(extra)))
+        bdir = tmp_path / f"{source}-{'traced' if extra else 'timed'}"
+        bdir.mkdir(exist_ok=True)
+        (bdir / f"k-hip-amdgcn-amd-amdhsa-{job.arch}.s").write_text("\tglobal_load_dwordx4 v[0:3], v4, off\n")
+        return hipext.Built(True, ("f" if source == "binding.cu" else "c") * 24, so=str(bdir / "kf.so"),
+                            globals=["kf_floor_read"] if source == "binding.cu" else ["k1_i512_t1"])
+
+    def fake_run(cmd, job, log, timeout):
+        d = Path(cmd[cmd.index("-d") + 1]) / "ui_output_agent_1_dispatch_2"
+        write_launch(d, [{"events": [(0, 4, 0, 4, 0)], "end": 4}], [("global_load_dwordx4 v[0:3], v4, off", 0, "", 0)])
+        (d.parent / f"stats_{d.name}.csv").write_text('"Instruction"\n"; _Z13kf_floor_readPKhxiPj"\n')
+        return "ok"
+
+    monkeypatch.setattr(ne, "build", fake_build)
+    monkeypatch.setattr(ne, "_run_group", fake_run)
+    monkeypatch.setattr(ne.inline, "chains", lambda *a: {})
+    return built
+
+
+def test_on_another_arch_the_pure_read_runs_without_the_ops_kernels(ne, tmp_path, monkeypatch):
+    """g28 (gfx942): the MoE kernels need gfx950, the fixed pure-read kernel does not."""
+    built = _fake_node(ne, tmp_path, monkeypatch)
+    out = ne._evaluate(_foreign_job(tmp_path))
+    assert out["status"] == "ok" and {s for s, _ in built} == {"binding.cu"}        # kernel.cu is never compiled
+    c = out["profile"]["cand"]
+    assert c["target"] == "floor@256" and c["arch"] == "gfx942" and c["machine"] == "mi325x" and c["isa_same"]
+    assert c["launches"][0]["kernel"] == "kf_floor_read" and out["build"]["floor"]["ok"]
+    assert "cand" not in out["build"]
+
+
+@pytest.mark.parametrize("mode, cases", [("roofline", ["T1"]), ("roofline", ["T1::cand"]), ("bench", ["T1::floor@256"]),
+                                         ("compile", None)])
+def test_on_another_arch_a_job_that_needs_the_ops_kernels_is_refused(ne, tmp_path, monkeypatch, mode, cases):
+    built = _fake_node(ne, tmp_path, monkeypatch)
+    out = ne._evaluate(_foreign_job(tmp_path, mode=mode, extra={"cases": cases} if cases else {}))
+    assert out["status"] == "error" and built == []
+    assert "need gfx950" in out["reason"] and "on gfx942" in out["reason"] and "T1::floor@256" in out["reason"]
+
+
+def test_prebuild_on_another_arch_builds_only_the_pure_read(ne, tmp_path, monkeypatch):
+    built = _fake_node(ne, tmp_path, monkeypatch)
+    (tmp_path / "kernel.cu").write_text("// the op's kernel\n")
+    ne.prebuild(_foreign_job(tmp_path))
+    assert sorted(built) == [("binding.cu", ()), ("binding.cu", ("-gline-tables-only",))]
+    built.clear()
+    ne.prebuild(_foreign_job(tmp_path, mode="bench"))
+    assert built == []
+
+
+def test_on_the_ops_own_arch_nothing_changes(ne, tmp_path, monkeypatch):
+    built = _fake_node(ne, tmp_path, monkeypatch)
+    (tmp_path / "kernel.cu").write_text("// the op's kernel\n")
+    job = _foreign_job(tmp_path, arch="gfx950", machine="")
+    assert ne.foreign(job) == "" and ne.foreign(_foreign_job(tmp_path)) == "gfx950"
+    ne.prebuild(job)
+    assert ("kernel.cu", ()) in built and ("kernel.cu", ("-gline-tables-only",)) in built

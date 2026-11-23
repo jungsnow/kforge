@@ -237,8 +237,32 @@ def built_info(b) -> dict:
             "resources": b.resources, "globals": b.globals, "isa_sha": b.isa_sha}
 
 
+def foreign(job) -> str:
+    """The op's own arch when the host's differs from it, else "". The op's kernels use instructions of its own arch
+    (FP8 conversion, MFMA 16x16x32), so on another arch they do not build; the fixed pure-read kernel (binding.cu) is
+    plain HIP and does."""
+    op_arch = getattr(job, "op_arch", "") or job.arch
+    return op_arch if op_arch != job.arch else ""
+
+
+def pure_read_only(job) -> bool:
+    """A roofline job whose every case names the op's pure read (T1::floor@256): it needs no kernel of the op."""
+    if job.mode != "roofline":
+        return False
+    try:
+        specs = profile_specs(job.extra.get("cases") or job.cfg.get("profile_cases") or ["T1"])
+    except ValueError:
+        return False
+    return bool(specs) and all(any(a.split("@")[0] == "floor" for a in aliases or []) for _, _, aliases in specs)
+
+
 def prebuild(job) -> None:
     """Called by the node job before it takes the GPU lock: builds are CPU work and must not hold the GPU."""
+    if foreign(job):                    # only the pure read builds on this arch: see _evaluate
+        if pure_read_only(job):
+            build(job, HERE, "binding.cu", extra=tuple(job.cfg.get("roofline_debug_flags", ["-gline-tables-only"])[:1]))
+            build(job, HERE, "binding.cu")
+        return
     for d in (job.cand, job.inc):
         if (d / "kernel.cu").exists():
             build(job, d)
@@ -305,6 +329,18 @@ def evaluate(job) -> dict:
 
 
 def _evaluate(job) -> dict:
+    op_arch = foreign(job)
+    if op_arch:
+        out = {"build": {}, "checks": [], "timings": {}, "identity": {"ok": True, "detail": ""}}
+        if not pure_read_only(job):
+            return {**out, "status": "error",
+                    "reason": f"the kernels of glm53moe need {op_arch}; on {job.arch} only the pure-read cases of the "
+                              f"roofline mode run, e.g. --cases T1::floor@256"}
+        floor = build(job, HERE, "binding.cu")
+        out["build"]["floor"] = built_info(floor)
+        if not floor.ok:
+            return {**out, "status": "error", "reason": "the floor kernel did not build: " + floor.log[-1500:]}
+        return {**out, "status": "ok", "profile": PROFILERS["roofline"](job, [], floor)}
     cand = build(job, job.cand)
     out = {"build": {"cand": built_info(cand)}, "checks": [], "timings": {}, "identity": {"ok": True, "detail": ""}}
     inc = build(job, job.inc) if (job.inc / "kernel.cu").exists() else None
@@ -683,6 +719,7 @@ def roofline(job, mods: list, floor) -> dict:
     man = {"case": case, "regime": regime, "target": target, "isa_same": False,
            "debug_flag": flags[0] if flags else "", "launches": [], "untraced": [], "error": None,
            "build": cand.sha[:16] if cand is not None else "", "arch": job.arch,
+           "machine": getattr(job, "machine", ""),
            "resources": cand.resources if cand is not None else {}}
     lib = job.cfg.get("att_decoder")
     try:
