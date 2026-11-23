@@ -19,6 +19,20 @@ def test_kubectl_and_ssh_argv():
     assert s.argv("echo 'a b'") == ["ssh", "-o", "BatchMode=yes", "mi300-9", "bash", "-c", "'echo '\"'\"'a b'\"'\"''"]
 
 
+def test_ssh_into_a_container_runs_every_command_through_docker_exec():
+    """A bare-metal docker host: the node side lives in a long-lived container, reached as ssh + docker exec."""
+    t = make_transport(Host("h", "ssh", "/w", target="mi355-a", container="user08-moe-kforge"))
+    assert t.argv("ls -l") == ["ssh", "-o", "BatchMode=yes", "mi355-a", "docker", "exec", "user08-moe-kforge",
+                               "bash", "-c", "'ls -l'"]
+    assert t.argv("tar -xf -", stdin=True) == ["ssh", "-o", "BatchMode=yes", "mi355-a", "docker", "exec", "-i",
+                                               "user08-moe-kforge", "bash", "-c", "'tar -xf -'"]
+
+
+def test_a_container_needs_the_ssh_transport():
+    with pytest.raises(ValueError, match="container"):
+        make_transport(Host("h", "kubectl", "/w", target="pod-1", container="c"))
+
+
 def test_push_fetch_roundtrip_and_checksum(tmp_path):
     t = Transport([])
     src = tmp_path / "a.cu"

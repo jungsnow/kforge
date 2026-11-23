@@ -68,6 +68,7 @@ class Host:
     transport: str              # local | kubectl | ssh
     workdir: str
     target: str = ""            # pod or ssh host
+    container: str = ""         # ssh only: a long-lived docker container on that host that runs every node command
     context: str = ""           # kubectl --context
     namespace: str = ""
     env: str = ""               # shell snippet sourced before every node command

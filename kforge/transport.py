@@ -1,4 +1,4 @@
-"""Run commands and move small files on a GPU host: local, kubectl exec, or ssh.
+"""Run commands and move small files on a GPU host: local, kubectl exec, ssh, or ssh into a docker container.
 
 Transfers go as a tar stream through the exec channel and are checked with sha256 on the far side: `kubectl cp` and
 long exec streams have truncated files silently on our cluster.
@@ -73,6 +73,8 @@ class Transport:
 
 
 def make_transport(host: Host) -> Transport:
+    if host.container and host.transport != "ssh":
+        raise ValueError(f"host {host.name!r}: container needs transport ssh, not {host.transport!r}")
     if host.transport == "local":
         return Transport([])
     if host.transport == "kubectl":
@@ -80,5 +82,9 @@ def make_transport(host: Host) -> Transport:
                (["-n", host.namespace] if host.namespace else [])
         return Transport(base + ["exec", host.target, "--"], base + ["exec", "-i", host.target, "--"])
     if host.transport == "ssh":
-        return Transport(["ssh", "-o", "BatchMode=yes", host.target], quote=True)
+        base = ["ssh", "-o", "BatchMode=yes", host.target]
+        if host.container:          # a bare-metal docker host: commands run in the container, pids are its own
+            return Transport(base + ["docker", "exec", host.container],
+                             base + ["docker", "exec", "-i", host.container], quote=True)
+        return Transport(base, quote=True)
     raise ValueError(f"unknown transport {host.transport!r}")
