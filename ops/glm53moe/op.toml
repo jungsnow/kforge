@@ -1,0 +1,53 @@
+# GLM-5.3-Flash FP8 fused MoE at decode batch sizes (1-64 tokens), TP4 shape, for MI355X.
+# Starting point: the spike of 2026-11-11 (~/work/glm53flash-moe/spike): two launches, gate/up + SiLU, then down.
+# Checkpoint 01 is the same source with the one-launch path on at 1 and 2 tokens (variant.txt = 7): slower.
+# Checkpoint 04 adds the expert-major path above 16 tokens (four launches, every expert read once): 1.10x at 32
+# tokens and 1.38x at 64 against checkpoint 00.
+name = "glm53moe"
+title = "GLM-5.3-Flash FP8 small-batch fused MoE (HIP, gfx950)"
+arch = "gfx950"
+lang = "hip"
+editable = ["kernel.cu", "flags.txt", "variant.txt"]
+tags = ["gfx950", "hip", "moe", "fp8", "decode", "small-batch", "memory", "streaming", "expert-dedup", "mfma-16x16x32"]
+start = "checkpoints/04-expert-major"
+# T<n> = n tokens with random routing (the worst case for expert sharing).
+target_cases = ["T1", "T2", "T4", "T8", "T16", "T32", "T64"]
+
+[gates]
+min_gain = 0.01
+max_regress = 0.01
+repeats = 3
+confirm_repeats = 5
+
+[node]
+spec_hbm_tbps = 8.0            # MI355X HBM3E data sheet: the hard floor of a cold read
+measured_hbm_tbps = 7.01       # best nontemporal read, results/ceiling/20261110T111424Z (mi355-b HIP 4)
+measured_bf16_tflops = 1489.0  # library GEMM, same run
+spec_bf16_tflops = 2520.0
+rotate = 16                    # weight copies a graph cycles through: a call never finds its experts cache resident
+replays = 60
+max_l2 = 0.01                  # relative L2 to the model math (the spike is at 0.0026)
+harness_timeout_s = 2400
+bench_cases = "T1,T16"
+# Checked but not timed: odd token counts, shared experts (s = 16 hot experts, x = one expert set for all tokens).
+edge_cases = ["T3", "T5", "T9", "T17", "T24", "T33", "T48", "T2x", "T9x", "T16x", "T64x", "T4s", "T12s", "T32s", "T64s"]
+profile_cases = ["T1", "T16", "T64"]
+# `kforge dev roofline`: the traced copy adds the first of these flags (line tables; its instruction stream must equal
+# the timed build's); regime replay traces dispatch roofline_iteration of a graph replayed roofline_replays times,
+# regime warm the last of roofline_warm_calls eager calls.
+roofline_debug_flags = ["-gline-tables-only"]
+roofline_replays = 6
+roofline_iteration = "[330-330]"
+roofline_warm_calls = 40
+# Counter passes of `counters` (one rocprofv3 run per list): 0 = L2 traffic and memory reads (128 B per read request,
+# calibrated with the pure read), 1 = where wave time goes, 2 = active time and instruction counts by class.
+# `--cases T16:0+1:cand` runs passes 0 and 1 for the candidate only (default: every pass, candidate + base + floor).
+pmc = [["TCC_HIT_sum", "TCC_MISS_sum", "TCC_REQ_sum", "TCC_EA0_RDREQ_sum"],
+       ["SQ_WAVES", "SQ_WAVE_CYCLES", "SQ_BUSY_CYCLES", "SQ_BUSY_CU_CYCLES", "SQ_WAIT_ANY", "SQ_WAIT_INST_ANY",
+        "SQ_WAIT_INST_LDS", "SQ_ACTIVE_INST_ANY"],
+       ["SQ_ACTIVE_INST_VALU", "SQ_ACTIVE_INST_LDS", "SQ_ACTIVE_INST_VMEM", "SQ_ACTIVE_INST_MISC",
+        "SQ_ACTIVE_INST_SCA", "SQ_INSTS_VALU", "SQ_INSTS_LDS", "SQ_INSTS_VMEM_RD"]]
+
+# Hidden from agents: timed before promotion only. Shared-expert routing is closer to a served model.
+[confirm]
+hidden = ["T3", "T6", "T12", "T24", "T48", "T4s", "T8s", "T16s", "T32s", "T64s"]
