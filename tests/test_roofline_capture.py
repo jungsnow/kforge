@@ -346,3 +346,24 @@ def test_the_page_says_how_stages_were_found(tmp_path, chains, says):
     run.build_pages(tmp_path / "repo", "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": [
         "roofline_cand.tar"]}})
     assert says in (out / "k1_i512_t1.html").read_text().lower()
+
+
+def test_a_host_arch_replaces_the_op_arch_in_the_job(repo):
+    op = load_op(repo, "demo")                                               # the demo op is gfx942
+    spec = evaluate.job_spec(op, Host("g", "local", "/w", arch="gfx950", machine="mi355x"), "j", "roofline", [], 1)
+    assert (spec["arch"], spec["op_arch"], spec["machine"]) == ("gfx950", "gfx942", "mi355x")
+    spec = evaluate.job_spec(op, Host("g", "local", "/w"), "j", "roofline", [], 1)
+    assert (spec["arch"], spec["op_arch"], spec["machine"]) == ("gfx942", "gfx942", "")
+
+
+def test_the_node_job_reads_the_op_arch_and_the_machine(tmp_path, monkeypatch):
+    root = tmp_path / "pkg"
+    shutil.copytree(REPO / "kforge" / "node", root / "kforge" / "node")
+    (root / "ops" / "t").mkdir(parents=True)
+    (root / "ops" / "t" / "node_eval.py").write_text(
+        "def evaluate(job):\n    return {'seen': [job.arch, job.op_arch, job.machine]}\n")
+    d = tmp_path / "jobs" / "j"
+    (d / "cand").mkdir(parents=True)
+    (d / "job.json").write_text(json.dumps({"id": "j", "mode": "compile", "op": "t", "arch": "gfx942",
+                                            "op_arch": "gfx950", "machine": "mi325x"}))
+    assert job.run(d, root)["seen"] == ["gfx942", "gfx950", "mi325x"]

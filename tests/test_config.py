@@ -69,3 +69,28 @@ def test_load_hosts(tmp_path):
     assert (h.transport, h.target, h.gpu, h.context) == ("kubectl", "dung-thai-v029-mi300-9", 7, "")
     assert h.ops["mv5243"]["optests"] == "/workspace/mv5243/optests"
     assert hosts["local"].target == ""
+
+
+def test_a_host_may_set_its_arch_and_machine(tmp_path):
+    (tmp_path / "hosts.toml").write_text(textwrap.dedent("""
+        [hosts.g28-g0]
+        transport = "ssh"
+        workdir = "/w"
+        arch = "gfx942"
+        machine = "mi325x"
+
+        [hosts.plain]
+        transport = "local"
+        workdir = "/tmp/kf"
+    """))
+    hosts = load_hosts(tmp_path)
+    assert (hosts["g28-g0"].arch, hosts["g28-g0"].machine) == ("gfx942", "mi325x")
+    assert (hosts["plain"].arch, hosts["plain"].machine) == ("", "")
+
+
+@pytest.mark.parametrize("key, value, why", [("arch", "gfx9000", "arch"), ("machine", "MI325X", "machine"),
+                                            ("machine", "mi 325x", "machine")])
+def test_a_bad_host_arch_or_machine_is_refused(tmp_path, key, value, why):
+    (tmp_path / "hosts.toml").write_text(f'[hosts.h]\ntransport = "local"\nworkdir = "/w"\n{key} = "{value}"\n')
+    with pytest.raises(ValueError, match=why):
+        load_hosts(tmp_path)

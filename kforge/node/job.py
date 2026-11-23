@@ -74,6 +74,8 @@ class Job:
     cfg: dict = field(default_factory=dict)       # op [node] + host per-op settings
     confirm: dict = field(default_factory=dict)   # hidden settings, confirm mode only
     extra: dict = field(default_factory=dict)     # mode-specific inputs (the bake-off's vendor list)
+    op_arch: str = ""                # the op's own arch; `arch` is the host's when the host sets one
+    machine: str = ""                # the host's machine model (knowledge/machines/<machine>.toml), if it names one
 
     @property
     def cand(self) -> Path:
@@ -120,7 +122,8 @@ def run(job_dir: Path, root: Path) -> dict:
     job = Job(id=spec["id"], mode=spec["mode"], op=spec["op"], arch=spec.get("arch", "gfx942"), root=root,
               dir=job_dir, cache=Path(spec.get("cache") or root.parent / "cache"), gpu=int(spec.get("gpu", 0)),
               cases=spec.get("cases", []), repeats=int(spec.get("repeats", 1)), cfg=spec.get("cfg", {}),
-              confirm=spec.get("confirm", {}), extra=spec.get("extra", {}))
+              confirm=spec.get("confirm", {}), extra=spec.get("extra", {}),
+              op_arch=spec.get("op_arch") or spec.get("arch", "gfx942"), machine=spec.get("machine", ""))
     res = {"job": job.id, "mode": job.mode, "evaluator_sha": evaluator_sha(root, job.op),
            "harness_sha": harness_sha(job.cfg), "status": "error", "started": _now()}
     gpu_mode = job.mode in GPU_MODES

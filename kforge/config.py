@@ -1,6 +1,7 @@
 """Typed views of op.toml, run.toml and hosts.toml."""
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -80,6 +81,8 @@ class Host:
     min_free_gb: float = 0      # gate: free VRAM the job needs (use with a raised max_vram)
     cache: str = ""             # build cache on the host (local disk is faster than NFS); default <workdir>/cache
     ops: dict = field(default_factory=dict)   # per-op host settings (paths of harnesses on that host)
+    arch: str = ""              # the host's GPU arch when it differs from the op's (a key of kforge.node.isa.ARCH)
+    machine: str = ""           # the host's machine model, e.g. "mi325x": knowledge/machines/<machine>.toml
 
 
 def _read(path: Path) -> dict:
@@ -167,7 +170,13 @@ def load_hosts(repo: Path) -> dict[str, Host]:
     if not path.exists():
         raise ValueError(f"{path} not found: copy hosts.toml.example and edit it")
     out = {}
+    from .node.isa import ARCH
     for name, d in _read(path).get("hosts", {}).items():
         _require(d, ("transport", "workdir"), path)
+        if d.get("arch") and d["arch"] not in ARCH:
+            raise ValueError(f"{path}: host {name}: arch {d['arch']!r} is not one of {', '.join(sorted(ARCH))}")
+        if d.get("machine") and not re.fullmatch(r"[a-z0-9-]+", d["machine"]):
+            raise ValueError(f"{path}: host {name}: machine {d['machine']!r} must be lower-case letters, digits and "
+                             f"'-' (the name of knowledge/machines/<machine>.toml)")
         out[name] = Host(name=name, **d)
     return out
