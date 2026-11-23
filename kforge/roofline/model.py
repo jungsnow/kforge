@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-KINDS = ("cycles", "time")
+KINDS = ("cycles", "time", "count")
 FIELDS = ("name", "value", "unit", "kind", "means", "source", "date")
 
 

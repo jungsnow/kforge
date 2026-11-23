@@ -177,3 +177,12 @@ kind = "time"
 means = "cost of one launch inside a hipGraph replay; outside the wave, only in a call's total"
 source = "notes: gfx950-small-kernel-cost-model (launch 1.57 us for 16-2048 workgroups)"
 date = "2026-11-11"
+
+[[param]]
+name = "units"
+value = 256
+unit = "compute units"
+kind = "count"
+means = "compute units of the chip: the most units a launch's workgroups can stream from at once"
+source = "MI355X data sheet: 8 XCDs x 32 compute units"
+date = "2026-11-11"

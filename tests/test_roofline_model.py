@@ -24,7 +24,7 @@ def test_shipped_model_has_every_parameter_the_predictor_reads():
     assert names <= set(m.params) and m.params["simd_share"].value == (1.0, 1.47)
     assert m.params["lds_read"].value == (60, 67, 74) and m.params["lds_write"].value == (37, 55, 104)
     assert [p.name for p in m.params.values() if p.from_target] == ["dirty_line_factor"]
-    assert {p.kind for p in m.params.values()} == {"cycles", "time"}
+    assert {p.kind for p in m.params.values()} == {"cycles", "time", "count"}     # count: the machine's units
 
 
 def test_replace_returns_a_new_model():
@@ -53,3 +53,19 @@ def test_a_bad_entry_is_named(tmp_path, old, new):
 
 def test_param_defaults_to_not_from_target():
     assert Param("x", 1.0, "ns", "time", "m", "s", "d").from_target is False
+
+
+def test_units_are_a_count_of_the_machine():
+    m = load_model(SHIPPED)
+    assert m.params["units"].value == 256 and m.params["units"].kind == "count"
+
+
+def test_the_mi325x_file_is_gfx942_and_says_it_is_not_measured():
+    m = load_model(REPO / "knowledge/machines/mi325x.toml")
+    g = load_model(SHIPPED)
+    assert m.arch == "gfx942" and set(m.params) == set(g.params)
+    assert m.params["units"].value == 304 and m.params["chip_bytes_per_us"].value == 4600000
+    copied = [p for n, p in m.params.items() if n not in ("units", "chip_bytes_per_us")]
+    assert all("copied from gfx950.toml; not measured on MI325X" in p.source and p.date == "2026-11-23" for p in copied)
+    assert all(p.value == g.params[p.name].value for p in copied)
+    assert m.params["chip_bytes_per_us"].source.startswith("estimate:")

@@ -67,3 +67,10 @@ def test_page_prints_the_role_notes():
     rep["roles"][0]["notes"] = ["roof above predicted: the model is inconsistent for this role"]
     html = render(rep, TL, PRED, "t")
     assert "(r.notes || []).forEach" in html and embedded(html, "rep")["roles"][0]["notes"] == rep["roles"][0]["notes"]
+
+
+def test_page_says_when_the_cost_file_is_not_measured():
+    rep = json.loads(json.dumps(REP))
+    rep["params"][0]["source"] = "copied from gfx950.toml; not measured on MI325X"
+    html = render(rep, TL, PRED, "t")
+    assert "parameters are not measured on this machine" in html

@@ -449,6 +449,9 @@ JS = r"""
   note('The replay follows the recorded control flow: a loop that polled N times in the trace polls N times in ' +
        'the prediction.');
   note('Workgroups are inferred (waves dispatched together on different SIMDs), not given by the trace.');
+  const unmeasured = rep.params.filter(p => /not measured|^estimate/.test(p.source)).length;
+  if (unmeasured) note(unmeasured + ' of ' + rep.params.length + ' model parameters are not measured on this machine ' +
+                       '(copied or estimated): read the prediction as a first guess.', 'warn');
   if (rep.stages_by === 'inline chain') {
     note('Stages by inline chain: the first marked frame from the kernel body inward names an ' +
          'instruction\u2019s stage.');

@@ -22,7 +22,7 @@ from .timeline import label
 from .trace import load_launch
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-MAX_UNITS = 256
+MAX_UNITS = 256         # compute units when the cost file does not say (MI355X)
 
 
 def _unpack(tar_path: Path, out_dir: Path) -> None:
@@ -44,12 +44,14 @@ def _unpack(tar_path: Path, out_dir: Path) -> None:
                 shutil.copyfileobj(src, dst)
 
 
-def _model_path(repo: Path, arch: str) -> Path:
-    for root in (Path(repo), PACKAGE_ROOT):
-        p = root / "knowledge" / "machines" / f"{arch}.toml"
-        if p.exists():
-            return p
-    raise FileNotFoundError(f"no machine model knowledge/machines/{arch}.toml")
+def _model_path(repo: Path, arch: str, machine: str = "") -> Path:
+    """knowledge/machines/<machine>.toml when the host names a machine and the file exists, else <arch>.toml."""
+    for name in ([machine] if machine else []) + [arch]:
+        for root in (Path(repo), PACKAGE_ROOT):
+            p = root / "knowledge" / "machines" / f"{name}.toml"
+            if p.exists():
+                return p
+    raise FileNotFoundError(f"no machine model knowledge/machines/{machine or arch}.toml")
 
 
 def _resources(manifest: dict, kernel: str) -> dict | None:
@@ -92,7 +94,12 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
     target = str(manifest.get("target") or "cand")         # "cand", or the op's pure read: "floor" / "floor@<gx>"
     src = Path(cand) / "kernel.cu"
     marks = parse_marks("kernel.cu", src.read_text()) if src.exists() and target == "cand" else []
-    model = load_model(_model_path(repo, manifest.get("arch", "gfx950")))
+    arch = manifest.get("arch", "gfx950")
+    path = _model_path(repo, arch, manifest.get("machine") or "")
+    model = load_model(path)
+    if model.arch != arch:
+        raise ValueError(f"{path} is a cost file for {model.arch}, but the capture ran on {arch}")
+    units = int(model.value("units")) if "units" in model.params else MAX_UNITS
     case, regime = manifest.get("case", "case"), manifest.get("regime", "regime")
     written, reports, untraced, left_out = [], {}, list(manifest.get("untraced") or []), []
     seen: dict[str, int] = {}
@@ -107,7 +114,7 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
         seen[la["kernel"]] = seen.get(la["kernel"], 0) + 1
         name = la["kernel"] if seen[la["kernel"]] == 1 else f"{la['kernel']}-{seen[la['kernel']]}"
         tl = label(lau, marks, frames)
-        share = unit_share(model, clock(lau), min(int(la.get("grid") or MAX_UNITS), MAX_UNITS))
+        share = unit_share(model, clock(lau), min(int(la.get("grid") or units), units))
         rep = report(lau, tl, model, share, _resources(manifest, la["kernel"]))
         rep["stages_by"] = "inline chain" if frames else "innermost line"
         page = render(rep, tl, predict(tl, lau, model, share), f"{name} · {case} · {regime}", launch=lau)

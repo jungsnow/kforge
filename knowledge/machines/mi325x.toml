@@ -1,0 +1,189 @@
+# Machine model of one MI325X (gfx942) compute unit. Nothing here is measured on MI325X yet:
+# the values are gfx950.toml's, as starting points, read by kforge/roofline/predict.py.
+# Every number the predictor uses lives here, with its unit, what it means, where it was measured and when.
+# A "cycles" kind scales with the core clock (instruction, LDS and MFMA costs).
+# A "time" kind does not (memory latencies and byte rates); converted with the trace's own clock.
+# from_target marks a value measured on a kernel the model explains (by ablation, not fitted to a timeline); the
+# page marks every stage whose prediction uses it.
+arch = "gfx942"
+
+[[param]]
+name = "issue_alu"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of one scalar or vector ALU instruction (and the issue slot of an MFMA)"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (opcost: 4 cycles per instruction, 2026-11-18 correction))"
+date = "2026-11-23"
+
+[[param]]
+name = "issue_control"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of a branch, s_nop, s_sleep or s_endpgm"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (4 cycles per instruction))"
+date = "2026-11-23"
+
+[[param]]
+name = "issue_memory"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of one vector or scalar memory instruction"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (4 cycles per instruction))"
+date = "2026-11-23"
+
+[[param]]
+name = "issue_lds"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of one LDS instruction (the wave issues again after it; the data comes lds_read / lds_write later)"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (4 cycles per instruction))"
+date = "2026-11-23"
+
+[[param]]
+name = "issue_wait"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of an s_waitcnt whose data is already there"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (4 cycles per instruction))"
+date = "2026-11-23"
+
+[[param]]
+name = "issue_barrier"
+value = 4
+unit = "cycles"
+kind = "cycles"
+means = "issue cost of an s_barrier once every wave of the workgroup has reached it"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (4 cycles per instruction))"
+date = "2026-11-23"
+
+[[param]]
+name = "mfma"
+value = 19
+unit = "cycles"
+kind = "cycles"
+means = "one v_mfma 16x16x32 in a dependent chain, one wave on its SIMD"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (MFMA 16x16x32 bf16 about 19 cycles in a chain))"
+date = "2026-11-23"
+
+[[param]]
+name = "lds_read"
+value = [60, 67, 74]
+unit = "cycles by waves in the workgroup (1, up to 4, more)"
+kind = "cycles"
+means = "latency of one LDS read of 16 B per lane, by the waves of the workgroup that use LDS"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (read 60-74 over 1-8 waves; write 37 / 55 / 104 at 1 / 4 / 8 waves))"
+date = "2026-11-23"
+
+[[param]]
+name = "lds_write"
+value = [37, 55, 104]
+unit = "cycles by waves in the workgroup (1, up to 4, more)"
+kind = "cycles"
+means = "latency of one LDS write, by the waves of the workgroup that use LDS"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (read 60-74 over 1-8 waves; write 37 / 55 / 104 at 1 / 4 / 8 waves))"
+date = "2026-11-23"
+
+[[param]]
+name = "simd_share"
+value = [1.0, 1.47]
+unit = "factor by waves on one SIMD"
+kind = "cycles"
+means = "issue and MFMA cost factor with 1, 2 (or more) waves sharing one SIMD"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (scalar FMA 3.8 cycles at 1-4 waves, 5.6 at 8 = 2 per SIMD))"
+date = "2026-11-23"
+
+[[param]]
+name = "load_window"
+value = 8
+unit = "loads in flight per wave"
+kind = "cycles"
+means = "vector loads a wave keeps in flight before the next one stalls at issue"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-hip-streaming-kernel-lessons (about 8 loads of 16 B per lane in flight; more is slower))"
+date = "2026-11-23"
+
+[[param]]
+name = "first_load_ns"
+value = 1000
+unit = "ns"
+kind = "time"
+means = "latency of a wave's first data-carrying (cold) load, issue to data"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: HEADROOM.md section 3 (first data-carrying load returns about 1.0 us after issue))"
+date = "2026-11-23"
+
+[[param]]
+name = "load_latency_ns"
+value = 240
+unit = "ns"
+kind = "time"
+means = "latency of a later cold load, issue to data, with the chip loaded"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (dependent batch of U cold loads in 240 ns + 63 ns x (U - 1)))"
+date = "2026-11-23"
+
+[[param]]
+name = "load_gap_ns"
+value = 63
+unit = "ns"
+kind = "time"
+means = "spacing of the returns of a wave's back-to-back cold loads (loads return in issue order)"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (dependent batch of U cold loads in 240 ns + 63 ns x (U - 1)))"
+date = "2026-11-23"
+
+[[param]]
+name = "hot_load_ns"
+value = 121
+unit = "ns"
+kind = "time"
+means = "latency of an L2-hot load (stages marked hot) and of a scalar load"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (L2-hot dependent load 121 ns))"
+date = "2026-11-23"
+
+[[param]]
+name = "unit_bytes_per_us"
+value = 102400
+unit = "bytes per us"
+kind = "time"
+means = "cold bytes one compute unit streams alone, contiguous whole-line loads, 8 waves"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (about 90-115 KiB/us per unit; 100 KiB/us taken))"
+date = "2026-11-23"
+
+[[param]]
+name = "chip_bytes_per_us"
+value = 4600000
+unit = "bytes per us"
+kind = "time"
+means = "HBM stream of the whole chip with 1024 or more streaming waves"
+source = "estimate: MI300X measured 4.06 TB/s of its 5.3 TB/s data sheet (tw031), scaled to MI325X's 6 TB/s; to be fitted"
+date = "2026-11-23"
+
+[[param]]
+name = "dirty_line_factor"
+value = 5
+unit = "factor"
+kind = "cycles"
+means = "stream cost of a stored (dirty) byte relative to a read byte"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: HEADROOM.md section 7 (kx2 ablation: a dirty cache line costs about 5 times a read line))"
+date = "2026-11-23"
+from_target = true
+
+[[param]]
+name = "launch_ns"
+value = 1570
+unit = "ns"
+kind = "time"
+means = "cost of one launch inside a hipGraph replay; outside the wave, only in a call's total"
+source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (launch 1.57 us for 16-2048 workgroups))"
+date = "2026-11-23"
+
+[[param]]
+name = "units"
+value = 304
+unit = "compute units"
+kind = "count"
+means = "compute units of the chip: the most units a launch's workgroups can stream from at once"
+source = "MI325X data sheet: 8 XCDs x 38 compute units"
+date = "2026-11-23"

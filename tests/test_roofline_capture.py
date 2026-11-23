@@ -367,3 +367,55 @@ def test_the_node_job_reads_the_op_arch_and_the_machine(tmp_path, monkeypatch):
     (d / "job.json").write_text(json.dumps({"id": "j", "mode": "compile", "op": "t", "arch": "gfx942",
                                             "op_arch": "gfx950", "machine": "mi325x"}))
     assert job.run(d, root)["seen"] == ["gfx942", "gfx950", "mi325x"]
+
+
+def _machines(root, **files):
+    d = root / "knowledge" / "machines"
+    d.mkdir(parents=True, exist_ok=True)
+    src = (REPO / "knowledge/machines/gfx950.toml").read_text()
+    for name, (arch, units) in files.items():
+        (d / f"{name}.toml").write_text(src.replace('arch = "gfx950"', f'arch = "{arch}"')
+                                        .replace("value = 256\n", f"value = {units}\n"))
+    return root
+
+
+def test_the_cost_file_is_the_machine_first_then_the_arch(tmp_path):
+    repo = _machines(tmp_path, mi325x=("gfx942", 304), gfx942=("gfx942", 304))
+    assert run._model_path(repo, "gfx942", "mi325x").name == "mi325x.toml"
+    assert run._model_path(repo, "gfx942", "mi300x").name == "gfx942.toml"
+    assert run._model_path(repo, "gfx942", "").name == "gfx942.toml"
+
+
+def _restage(tmp_path, out, **changes):
+    stage = tmp_path / "restage"
+    with tarfile.open(out / "roofline_cand.tar") as tar:
+        tar.extractall(stage, filter="data")
+    man = json.loads((stage / "manifest.json").read_text())
+    man.update(changes)
+    (stage / "manifest.json").write_text(json.dumps(man))
+    with tarfile.open(out / "roofline_cand.tar", "w:gz") as tar:
+        for p in sorted(stage.iterdir()):
+            tar.add(p, arcname=p.name)
+
+
+def test_a_cost_file_for_another_arch_is_refused(tmp_path):
+    out, cand = packed_job(tmp_path, launches=["kf_floor_read"], untraced=[])
+    _restage(tmp_path, out, machine="mi325x")                         # the capture says gfx950
+    repo = _machines(tmp_path / "repo", mi325x=("gfx942", 304))
+    with pytest.raises(ValueError, match="gfx942.*gfx950|gfx950.*gfx942"):
+        run.build_pages(repo, "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": ["roofline_cand.tar"]}})
+
+
+@pytest.mark.parametrize("machine, units", [("", 256), ("mi325x", 304)])
+def test_the_unit_count_comes_from_the_cost_file(tmp_path, machine, units):
+    from kforge.roofline.model import load_model
+    from kforge.roofline.predict import unit_share
+    out, cand = packed_job(tmp_path, launches=["kf_floor_read"], untraced=[])
+    _restage(tmp_path, out, machine=machine, arch="gfx942" if machine else "gfx950",
+             launches=[{"kernel": "kf_floor_read", "dispatch": 7, "dir": "ui_output_agent_1_dispatch_7", "waves": 2,
+                        "grid": 1000}])
+    repo = _machines(tmp_path / "repo", mi325x=("gfx942", 304))
+    run.build_pages(repo, "glm53moe", cand, out, {"status": "ok", "profile": {"artifacts": ["roofline_cand.tar"]}})
+    rep = json.loads((out / "report.json").read_text())["kf_floor_read"]
+    m = load_model(run._model_path(repo, rep_arch := ("gfx942" if machine else "gfx950"), machine))
+    assert m.arch == rep_arch and rep["share"] == pytest.approx(unit_share(m, 2000.0, units))
