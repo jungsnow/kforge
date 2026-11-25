@@ -57,3 +57,21 @@ def test_a_node_with_no_link_stays_unknown_so_the_gate_fails_closed(sysfs):
     _card(drm, "card1", "ff", minor=128)
     assert gpu._hip_order() == [None, None]
     assert gpu.state(0)["busy"] is None and not gpu.idle(gpu.state(0))
+
+
+def test_a_gpu_the_container_may_not_open_is_not_a_hip_device(sysfs):
+    """A container that gets one render node only (mi355-b, 2026-11-25): the kernel refuses to show the other GPUs'
+    properties, and the runtime numbers the visible GPU 0."""
+    import os
+    kfd, drm = sysfs
+    _node(kfd, 2, 1024, 0xaa, minor=128)
+    _node(kfd, 3, 1024, 0xbb, minor=136)
+    hidden = kfd / "2" / "properties"
+    os.chmod(hidden, 0)
+    try:
+        if os.access(hidden, os.R_OK):                 # root reads anything: nothing to test
+            pytest.skip("running as a user that ignores file modes")
+        b = _card(drm, "card9", "bb", minor=136)
+        assert gpu._hip_order() == [b]
+    finally:
+        os.chmod(hidden, 0o644)

@@ -36,7 +36,10 @@ def _hip_order() -> list:
     nodes = sorted((int(p.name), p) for p in KFD.iterdir() if p.name.isdigit())
     out = []
     for _, p in nodes:
-        pr = _props(p / "properties")
+        try:
+            pr = _props(p / "properties")
+        except OSError:
+            continue        # a GPU this container may not open (device cgroup): the HIP runtime does not see it either
         if int(pr.get("simd_count", "0")) > 0:
             dev = drm.get(int(pr.get("unique_id", "-1")))
             minor = pr.get("drm_render_minor", "")
