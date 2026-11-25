@@ -4,6 +4,9 @@
 # A "time" kind does not (memory latencies and byte rates); converted with the trace's own clock.
 # from_target marks a value measured on a kernel the model explains (by ablation, not fitted to a timeline); the
 # page marks every stage whose prediction uses it.
+# The memory-stream values whose source says "fitted on pure read" come from mi355-b, 2026-11-25: pure reads in a
+# replayed graph with 256 workgroups (T1, T4, T16) and with 32 (T1, where a unit streams alone); the 512-workgroup
+# captures were held out (mean error 8.1 %). Captures with 1024 and 2048 workgroups are still to be taken.
 arch = "gfx950"
 
 [[param]]
@@ -98,12 +101,12 @@ date = "2026-11-11"
 
 [[param]]
 name = "load_window"
-value = 8
+value = 7
 unit = "loads in flight per wave"
 kind = "cycles"
 means = "vector loads a wave keeps in flight before the next one stalls at issue"
-source = "notes: gfx950-hip-streaming-kernel-lessons (about 8 loads of 16 B per lane in flight; more is slower)"
-date = "2026-11-11"
+source = "fitted on pure read, mi355-b (MI355X) (4 launches, mean error 1.4 %)"
+date = "2026-11-25"
 
 [[param]]
 name = "first_load_ns"
@@ -111,26 +114,26 @@ value = 1000
 unit = "ns"
 kind = "time"
 means = "latency of a wave's first data-carrying (cold) load, issue to data"
-source = "HEADROOM.md section 3 (first data-carrying load returns about 1.0 us after issue)"
-date = "2026-11-11"
+source = "fitted on pure read, mi355-b (MI355X) (4 launches, mean error 1.4 %)"
+date = "2026-11-25"
 
 [[param]]
 name = "load_latency_ns"
-value = 240
+value = 487
 unit = "ns"
 kind = "time"
 means = "latency of a later cold load, issue to data, with the chip loaded"
-source = "notes: gfx950-small-kernel-cost-model (dependent batch of U cold loads in 240 ns + 63 ns x (U - 1))"
-date = "2026-11-11"
+source = "fitted on pure read, mi355-b (MI355X) (4 launches, mean error 1.4 %)"
+date = "2026-11-25"
 
 [[param]]
 name = "load_gap_ns"
-value = 63
+value = 63.1
 unit = "ns"
 kind = "time"
 means = "spacing of the returns of a wave's back-to-back cold loads (loads return in issue order)"
-source = "notes: gfx950-small-kernel-cost-model (dependent batch of U cold loads in 240 ns + 63 ns x (U - 1))"
-date = "2026-11-11"
+source = "fitted on pure read, mi355-b (MI355X) (4 launches, mean error 1.4 %)"
+date = "2026-11-25"
 
 [[param]]
 name = "hot_load_ns"
@@ -147,17 +150,17 @@ value = 102400
 unit = "bytes per us"
 kind = "time"
 means = "cold bytes one compute unit streams alone, contiguous whole-line loads, 8 waves"
-source = "notes: gfx950-small-kernel-cost-model (about 90-115 KiB/us per unit; 100 KiB/us taken)"
-date = "2026-11-11"
+source = "not below 57 KB/us: a unit streaming alone (pure read, 32 workgroups, mi355-b) reached that, limited by its waves' load window and latency, not by this cap; the value is the earlier note's (gfx950-small-kernel-cost-model, 90-115 KiB/us)"
+date = "2026-11-25"
 
 [[param]]
 name = "chip_bytes_per_us"
-value = 6600000
+value = 7425000
 unit = "bytes per us"
 kind = "time"
 means = "HBM stream of the whole chip with 1024 or more streaming waves"
-source = "notes: gfx950-small-kernel-cost-model (6.3-6.9 TB/s; 6.6 taken)"
-date = "2026-11-11"
+source = "fitted on pure read, mi355-b (MI355X) (4 launches, mean error 1.4 %)"
+date = "2026-11-25"
 
 [[param]]
 name = "dirty_line_factor"

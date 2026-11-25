@@ -171,7 +171,10 @@ def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | 
             "predicted_split": {b: _mean(pred.wait_split[i][b] for i in members)
                                 for b in ("stalled_at_issue", "waiting_for_data", "barrier")},
             "first_load": _first_load(tl, launch, members),
-            "notes": ["roof above predicted: the model is inconsistent for this role"] if roof > predicted else [],
+            "notes": (["roof above predicted: the model is inconsistent for this role"] if roof > predicted else [])
+            + ([f"the launch beat the model's {max(mean_b, key=mean_b.get)} bound (roof above empirical): the model "
+                f"counts work the hardware did not do here, or gives this unit too small a share"]
+               if mean_b and roof > empirical * 1.02 else []),
             "stages": stages, "chains": _chain_of_longest_wait(tl, launch, members)})
     phases = [[None if b == float("inf") else b, s] for b, s in cs.schedule]     # null: no limit (JSON has no inf)
     return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": first_share(share),

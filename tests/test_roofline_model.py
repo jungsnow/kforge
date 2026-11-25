@@ -29,7 +29,7 @@ def test_shipped_model_has_every_parameter_the_predictor_reads():
 
 def test_replace_returns_a_new_model():
     m = load_model(SHIPPED)
-    assert m.replace(load_window=4).params["load_window"].value == 4 and m.params["load_window"].value == 8
+    assert m.replace(load_window=4).params["load_window"].value == 4 and m.params["load_window"].value == 7
 
 
 def test_replace_of_an_unknown_parameter_fails():
@@ -71,4 +71,7 @@ def test_the_mi325x_file_is_gfx942_and_says_what_is_measured():
     assert 5_000_000 < m.params["chip_bytes_per_us"].value < 6_000_000          # below the 6 TB/s data sheet
     copied = [p for n, p in m.params.items() if n not in fitted | {"units"}]
     assert all("copied from gfx950.toml; not measured on MI325X" in p.source and p.date == "2026-11-23" for p in copied)
-    assert all(p.value == g.params[p.name].value for p in copied)
+    later = {n for n, p in g.params.items() if p.date > "2026-11-23"}      # fitted on MI355X after the copy was made
+    assert later == {"unit_bytes_per_us", "chip_bytes_per_us", "load_window", "first_load_ns", "load_latency_ns",
+                     "load_gap_ns"}
+    assert all(p.value == g.params[p.name].value for p in copied if p.name not in later)

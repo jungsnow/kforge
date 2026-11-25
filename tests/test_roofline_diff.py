@@ -124,5 +124,15 @@ def test_a_roof_above_the_prediction_is_noted_not_hidden():
     tl, lau = prog([LOAD] * 4)
     r = report(lau, tl, m, 0.01)["roles"][0]
     assert r["roof"] == pytest.approx(400) and r["predicted"] == 16 and r["structure_loss"] == pytest.approx(-384)
-    assert r["notes"] == ["roof above predicted: the model is inconsistent for this role"]
+    assert "roof above predicted: the model is inconsistent for this role" in r["notes"]
     assert report(LAU, TL, MODEL, 1.0)["roles"][0]["notes"] == []
+
+
+def test_a_launch_that_beats_a_bound_of_the_model_is_named():
+    """MI355X, kx1 at 64 tokens: 128 us measured against a memory bound of 156 us. A bound is the least time the
+    model allows, so the measurement shows the model is wrong there, and the page must say so."""
+    tl, lau = prog([LOAD] * 64, waits=None)
+    slow = MODEL.replace(unit_bytes_per_us=1024)                        # 64 KiB at 1 KiB/us: far above the trace
+    notes = report(lau, tl, slow, 1.0)["roles"][0]["notes"]
+    assert any("beat the model's memory bound" in n for n in notes)
+    assert not any("beat the model" in n for n in report(lau, tl, MODEL.replace(unit_bytes_per_us=10 ** 9), 1.0)["roles"][0]["notes"])
