@@ -84,7 +84,19 @@ def key(lab: Labelled, i: int) -> str:
 
 
 def _barrier_ends(lab: Labelled) -> list[int]:
-    return [e.end for e, r in zip(lab.wave.events, lab.rows) if r == "barrier"]
+    """When the wave left each barrier it executed. The decoder may record one s_barrier as two events, its issue and
+    then its wait (decoder 0.2, MI355X 2026-11-25): the waves of a workgroup reach a barrier at different times and
+    leave it together, so only the end of the last event of a run on one instruction counts."""
+    out, prev = [], None
+    for k, (e, r) in enumerate(zip(lab.wave.events, lab.rows)):
+        if r != "barrier":
+            continue
+        if prev is not None and prev[0] == k - 1 and prev[1] == e.code:
+            out[-1] = e.end
+        else:
+            out.append(e.end)
+        prev = (k, e.code)
+    return out
 
 
 def _bad(labs: list[Labelled], tol: int) -> bool:

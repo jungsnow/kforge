@@ -210,3 +210,16 @@ def test_a_compile_time_chain_counts_its_passes_by_recursion_depth(tmp_path):
     frames = {4 * k: [(K, 3)] * (k + 1) + [(K, 40)] for k in range(3)}
     lab = label(load_launch(d), parse_marks("kernel.cu", CHAIN_SRC), frames).waves[0]
     assert lab.passes == [0, 1, 2]
+
+
+def test_a_barrier_recorded_as_issue_and_wait_is_one_barrier(tmp_path):
+    """MI355X, decoder 0.2: each s_barrier is two events. The waves reach it up to 900 cycles apart and leave it
+    together; comparing the first events marked every workgroup of the MoE kernel as inconsistent."""
+    code = [("v_add_f32 v1, v2, v3", 2, K, 0), ("s_barrier", 3, K, 4), ("s_endpgm", 5, K, 8)]
+    arrive = [1312, 1456, 1512, 1392]                      # the wave on SIMD 2 arrives last; all leave at 1520
+    waves = []
+    for simd, a in enumerate(arrive):
+        events = [(0, 0, 0, a, 0), (a, 0, 0, 4, 1), (a + 4, 0, 1516 - a, 1516 - a, 1), (1520, 0, 0, 4, 2)]
+        waves.append({"simd": simd, "begin": 4 * simd, "end": 1524, "events": events})
+    tl = label(load_launch(write_launch(tmp_path, waves, code)), [])
+    assert tl.groups == [[0, 1, 2, 3]] and tl.bad_groups == []
