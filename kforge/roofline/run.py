@@ -116,7 +116,7 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
         tl = label(lau, marks, frames)
         share = stream_shares(model, int(la.get("grid") or units), units, group_bytes(tl, lau, model))
         rep = report(lau, tl, model, share, _resources(manifest, la["kernel"]))
-        rep["stages_by"] = "inline chain" if frames else "innermost line"
+        rep["stages_by"] = "inline chain" if frames or any(c.frames for c in lau.code) else "innermost line"
         page = render(rep, tl, predict(tl, lau, model, share), f"{name} · {case} · {regime}", launch=lau)
         (out_dir / f"{name}.html").write_text(page)
         reports[name] = rep

@@ -69,6 +69,15 @@ def test_source_column_gives_file_and_line(tmp_path):
     assert lau.code[0] == Code("s_endpgm", 0, "", 0) and lau.code[1] == Code("s_nop 0", 7, "/a:b/k.cu", 4)
 
 
+def test_source_column_with_an_inline_chain_gives_the_innermost_line_and_the_frames(tmp_path):
+    """Decoder 0.2 on MI355X: "kernel.cu:98 -> kernel.cu:129 -> kernel.cu:977", the instruction's own line first.
+    Taking the last number gave every instruction the kernel body's line, and no stage mark applied."""
+    K = "/n/c/kernel.cu"
+    d = write_launch(tmp_path, [], [("v_sub_u32_e32 v6, v6, v8", 977, f"{K}:98 -> {K}:129 -> {K}", 4)])
+    co = load_launch(d).code[0]
+    assert (co.file, co.line) == (K, 98) and co.frames == ((K, 977), (K, 129), (K, 98))
+
+
 @pytest.mark.skipif(not REAL.exists(), reason="the October trace is not on this machine")
 def test_real_trace_matches_code_table():
     lau = load_launch(REAL)

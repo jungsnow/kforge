@@ -240,6 +240,14 @@ def test_inline_chains_are_checked_against_the_trace_own_lines():
     assert inline.match_rate(good, {}) is None and inline.match_rate({}, src) == 0.0
 
 
+def test_the_trace_own_line_of_inlined_code_is_the_first_of_its_chain():
+    rows = [["v_sub_u32_e32 v6, v6, v8", 0, 61, "/n/c/kernel.cu:98 -> /n/c/kernel.cu:129 -> /n/c/kernel.cu:977", 19,
+             46136]]
+    assert inline.sources(rows) == {46136: ("kernel.cu", 98)}
+    chains = {46136: [("/w/kernel.cu", 977), ("/w/kernel.cu", 129), ("/w/kernel.cu", 98)]}
+    assert inline.match_rate(chains, inline.sources(rows)) == 1.0
+
+
 def test_a_floor_capture_uses_no_candidate_marks_and_its_own_directory(tmp_path):
     out, cand = packed_job(tmp_path, launches=["kf_floor_read"], untraced=[])
     man = json.loads(tarfile.open(out / "roofline_cand.tar").extractfile("manifest.json").read())

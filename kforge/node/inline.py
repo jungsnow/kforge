@@ -59,11 +59,12 @@ def chains(elf: Path, vaddrs: list[int], symbolizer: str) -> dict[int, list[tupl
 
 
 def sources(code_rows: list) -> dict[int, tuple[str, int]]:
-    """{vaddr: (file base name, line)} of the rows of a decoder `code.json` that carry a source line ("file:line")."""
+    """{vaddr: (file base name, line)} of the rows of a decoder `code.json` that carry a source line: "file:line", or
+    for inlined code the chain "file:line -> file:line -> ..." whose first entry is the instruction's own line."""
     out = {}
     for r in code_rows:
         try:
-            head, sep, tail = str(r[3] or "").rpartition(":")
+            head, sep, tail = str(r[3] or "").split(" -> ")[0].strip().rpartition(":")
             if sep and tail.isdigit() and int(tail) > 0 and not str(r[0]).startswith(";"):
                 out[int(r[5])] = (head.replace("\\", "/").rsplit("/", 1)[-1], int(tail))
         except (IndexError, TypeError, ValueError):

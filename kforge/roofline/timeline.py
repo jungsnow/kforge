@@ -126,7 +126,7 @@ def label(launch: Launch, marks: list[Mark], frames: dict[int, list[tuple[str, i
     def info(c: int):
         if c not in per_code:
             co = code[c]
-            fr = (frames or {}).get(co.vaddr) or [(co.file, co.line)]
+            fr = (frames or {}).get(co.vaddr) or list(co.frames) or [(co.file, co.line)]
             st, lp, ro = find(fr, marks, "stage"), find(fr, marks, "loop"), find(fr, marks, "role")
             depth = sum(1 for f, n in fr if lp and os.path.basename(f) == os.path.basename(lp.file)
                         and lp.first <= n <= lp.last) - 1 if lp else 0

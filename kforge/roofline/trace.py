@@ -44,9 +44,10 @@ class Event:
 @dataclass(frozen=True)
 class Code:
     text: str
-    line: int
+    line: int               # of the innermost frame
     file: str
     vaddr: int
+    frames: tuple = ()      # the decoder's inline chain ((file, line), ...), outermost first; () when it gives one line
 
 
 @dataclass
@@ -77,11 +78,20 @@ def _source(s) -> tuple[str, int]:
     return (head, int(tail)) if sep and tail.isdigit() else (s, 0)
 
 
+def _chain(s) -> list[tuple[str, int]]:
+    """The source column as frames, innermost first. The decoder writes one "file:line", or for inlined code the
+    whole chain "file:line -> file:line -> ..." from the instruction's own line out to the kernel body (decoder 0.2,
+    seen on MI355X 2026-11-25)."""
+    return [_source(part.strip()) for part in str(s or "").split(" -> ")]
+
+
 def _code(rows: list) -> list[Code]:
     out = []
     for r in rows:
-        file, line = _source(r[3] if len(r) > 3 else "")
-        out.append(Code(str(r[0]), line, file, _int(r[5] if len(r) > 5 else 0)))
+        chain = _chain(r[3] if len(r) > 3 else "")
+        file, line = chain[0]
+        frames = tuple(reversed(chain)) if len(chain) > 1 else ()
+        out.append(Code(str(r[0]), line, file, _int(r[5] if len(r) > 5 else 0), frames))
     return out
 
 

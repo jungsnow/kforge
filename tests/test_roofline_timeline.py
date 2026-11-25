@@ -115,6 +115,18 @@ def test_inline_frames_pick_the_call_site_stage(tmp_path):
     assert lab.stages[2] == "weights" and lab.stages[-1] == "helper-load"
 
 
+def test_the_decoders_own_chain_picks_the_call_site_stage(tmp_path):
+    """No symbolizer chains (frames): the chain in the trace's source column names the stage of inlined code."""
+    code = [("s_load_dwordx2 s[4:5], s[0:1], 0x0", 4, K, 0), ("s_waitcnt lgkmcnt(0)", 4, K, 4),
+            ("global_load_dwordx4 v[2:5], v[6:7], off", 9, f"{K}:17 -> {K}", 8), ("s_endpgm", 14, K, 12)]
+    d = write_launch(tmp_path, [{"begin": 0, "end": 16, "events": [ev(c, 4 * c, 4) for c in range(4)],
+                                 "waits": [(1, [0])]}], code)
+    lau = load_launch(d)
+    assert lau.code[2].line == 17 and lau.code[2].frames == ((K, 9), (K, 17))
+    assert label(lau, parse_marks("kernel.cu", SRC)).waves[0].stages[2] == "weights"      # not "helper-load"
+    assert label(lau, parse_marks("kernel.cu", SRC), {8: [(K, 17)]}).waves[0].stages[2] == "helper-load"
+
+
 def two_kinds_of_waves(tmp_path):
     code = [("v_add_f32 v1, v2, v3", 2, K, 0), ("global_load_dword v4, v[2:3], off", 3, K, 4),
             ("s_waitcnt vmcnt(0)", 4, K, 8), ("s_endpgm", 5, K, 12)]
