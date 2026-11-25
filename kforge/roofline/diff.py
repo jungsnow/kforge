@@ -32,8 +32,8 @@ def _occupancy(resources: dict | None, arch: str) -> dict | None:
             g = a["granule"]
             by_regs = a["regs"] // max(g, -(-int(resources.get("vgpr", 0)) // g) * g)
             lds = int(resources.get("lds", 0))
-            by_lds = (a["lds"] // lds) * -(-int(resources.get("threads") or 64) // 64) // 4 if lds else a["waves"]
-            limit = "vgpr" if w == by_regs else "lds" if w == by_lds else "waves" if w == a["waves"] else "unknown"
+            by_lds = (a["lds"] // lds) * -(-int(resources.get("threads") or 64) // 64) // 4 if lds else None
+            limit = "vgpr" if w == by_regs else "lds" if w == by_lds else "wave slots" if w == a["waves"] else "unknown"
     return {"waves_per_simd": resources.get("waves_per_simd"), "limit": limit, "vgpr": resources.get("vgpr"),
             "lds": resources.get("lds")}
 

@@ -96,6 +96,13 @@ def test_occupancy_limit_is_derived_from_isa_resources():
     assert r["occupancy"] == {"waves_per_simd": 2, "limit": "vgpr", "vgpr": 256, "lds": 4096}
 
 
+def test_a_kernel_without_lds_is_limited_by_the_wave_slots_not_by_lds():
+    """g28's pure read: 40 VGPRs, no LDS, 8 waves per SIMD. The page said "limited by lds"."""
+    r = report(LAU, TL, model().__class__("gfx942", MODEL.params), 1.0,
+               resources={"vgpr": 40, "agpr": 0, "lds": 0, "threads": 256, "waves_per_simd": 8})
+    assert r["occupancy"]["limit"] == "wave slots"
+
+
 def test_report_is_plain_json_with_its_parameters():
     rep = report(CHAIN_LAU, CHAIN_TL, MODEL, 1.0)
     assert json.loads(json.dumps(rep)) == rep and rep["occupancy"] is None
