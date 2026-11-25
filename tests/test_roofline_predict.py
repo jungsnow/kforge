@@ -1,6 +1,9 @@
+import math
+
 import pytest
 
-from kforge.roofline.predict import RESOURCES, bounds, predict, unit_share
+from kforge.roofline.predict import (RESOURCES, Costs, bounds, first_share, group_bytes, predict, stream_shares,
+                                     unit_share)
 from roofline_util import model, prog
 
 MODEL = model()
@@ -216,3 +219,47 @@ def test_the_simd_share_counts_slots_not_waves():
                    begins=[0, 0, 20, 20, 0])
     p = predict(tl, lau, m)
     assert [e[0] for e in p.end[:4]] == [6, 6, 6 + 16 + 6, 6 + 16 + 6]    # f for 2 slots; recorded gap 20 - 4 = 16
+
+
+# -- the chip's stream is split over the units that are still streaming (g28, 2026-11-25) -----------------------------
+SHARED = model(unit_bytes_per_us=102400, chip_bytes_per_us=5570000)
+
+
+def test_no_more_workgroups_than_units_gives_one_share():
+    assert stream_shares(SHARED, 256, 304, 1000.0) == pytest.approx(5570000 / 256 / 102400)
+    assert stream_shares(SHARED, 8, 304, 1000.0) == 1.0                    # a unit never gets more than its own rate
+    assert stream_shares(SHARED, 608, 304, 1000.0) == pytest.approx(5570000 / 304 / 102400)   # two on every unit
+
+
+def test_more_workgroups_than_units_gives_two_phases():
+    """512 workgroups on 304 units: 96 units hold one and finish first, the 208 with two then share the stream."""
+    s = stream_shares(SHARED, 512, 304, 405504.0)
+    assert s == [(405504.0, pytest.approx(5570000 / 304 / 102400)), (math.inf, pytest.approx(5570000 / 208 / 102400))]
+    assert first_share(s) == pytest.approx(5570000 / 304 / 102400) and first_share(0.25) == 0.25
+    q7 = stream_shares(SHARED, 2048, 304, 1000.0)                         # 6 on 80 units, 7 on 224
+    assert q7[0][0] == 6000.0 and q7[1][1] == pytest.approx(5570000 / 224 / 102400)
+
+
+def test_the_stream_follows_the_phases():
+    _, lau = prog([LOAD])
+    cs = Costs(lau, MODEL, [(2048.0, 0.5), (math.inf, 1.0)])               # 1024 bytes per cycle at share 1
+    assert cs.stream(0.0, 1024.0) == pytest.approx(2.0) and cs.stream(2048.0, 1024.0) == pytest.approx(1.0)
+    assert cs.stream(1024.0, 2048.0) == pytest.approx(2.0 + 1.0)          # crosses the limit
+    assert cs.stream(0.0, 0.0) == 0.0
+    with pytest.raises(ValueError, match="unlimited"):
+        Costs(lau, MODEL, [(2048.0, 0.5)])
+
+
+def test_a_unit_with_one_workgroup_more_speeds_up_when_the_others_finish():
+    m = MODEL.replace(load_window=64, load_gap_ns=0, first_load_ns=0, load_latency_ns=0)
+    tl, lau = prog([LOAD] * 32, waves=[(s % 4, s // 4) for s in range(8)])          # two workgroups, 64 KiB
+    per_group = group_bytes(tl, lau, m)
+    assert per_group == 32 * 1024 * 4 and len(tl.groups) == 2
+    fixed = predict(tl, lau, m, 0.01)
+    phased = predict(tl, lau, m, [(per_group, 0.01), (math.inf, 0.02)])
+    end = lambda p: max(d[-1] for d in p.done)
+    assert end(phased) == pytest.approx(end(fixed) * 0.75, rel=0.02)       # the second half at twice the rate
+    for batch in tl.batches:                                               # the bound follows the same phases
+        b = bounds(tl, lau, m, batch, [(per_group, 0.01), (math.inf, 0.02)])
+        assert b["memory"] == pytest.approx(per_group / 10.24 + per_group / 20.48)
+        assert max(b.values()) <= end(phased) + 1

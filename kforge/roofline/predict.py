@@ -10,6 +10,7 @@ the workgroup that use LDS (1, up to 4, more)."""
 from __future__ import annotations
 
 import heapq
+import math
 from collections import Counter, deque
 from dataclasses import dataclass
 
@@ -38,7 +39,9 @@ def clock(launch: Launch) -> float:
 class Costs:
     """Per-code-index facts and the model's costs in cycles at the launch's clock."""
 
-    def __init__(self, launch: Launch, model: Model, share: float):
+    def __init__(self, launch: Launch, model: Model, share):
+        """`share` of the unit's byte rate: one number, or [(bytes the unit has streamed until then, share), ...]
+        with the last limit infinite (see stream_shares)."""
         cpu = clock(launch)
         rows = ("alu", "control", "memory", "lds", "wait", "barrier")
         self.issue = {r: model.cycles(f"issue_{r}", cpu) for r in rows}
@@ -52,13 +55,33 @@ class Costs:
         self.latency = model.cycles("load_latency_ns", cpu)
         self.gap = model.cycles("load_gap_ns", cpu)
         self.hot = model.cycles("hot_load_ns", cpu)
-        self.rate = model.bytes_per_cycle("unit_bytes_per_us", cpu) * share
+        self.unit_rate = model.bytes_per_cycle("unit_bytes_per_us", cpu)
+        self.schedule = [(math.inf, float(share))] if isinstance(share, (int, float)) else \
+            [(float(b), float(s)) for b, s in share]
+        if not self.schedule or self.schedule[-1][0] != math.inf:
+            raise ValueError("a share schedule ends with an unlimited phase")
+        self.rate = self.unit_rate * self.schedule[0][1]              # bytes per cycle of the first phase
+        self.rate_max = self.unit_rate * max(s for _, s in self.schedule)
         self.dirty = model.value("dirty_line_factor")
         self.code = launch.code
         self._facts: dict[int, tuple] = {}
 
     def f(self, n: int) -> float:
         return self.share[min(max(n, 1), len(self.share)) - 1]
+
+    def stream(self, at: float, nbytes: float) -> float:
+        """Cycles the unit's stream needs for nbytes once it has streamed `at` bytes."""
+        t = 0.0
+        for limit, share in self.schedule:
+            if nbytes <= 0:
+                break
+            if at >= limit:
+                continue
+            take = min(nbytes, limit - at)
+            t += take / (self.unit_rate * share)
+            at += take
+            nbytes -= take
+        return t
 
     def facts(self, c: int) -> tuple[str | None, int, bool]:
         """(memory kind, bytes, scalar) of code index c."""
@@ -144,7 +167,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
     first_load = dict.fromkeys(batch, True)    # the wave's first vector load pays the start-up latency
     nbar = dict.fromkeys(batch, 0)
     arrived: dict[tuple[int, int], list[tuple[int, float]]] = {}
-    unit = {"stream": 0.0}
+    unit = {"stream": 0.0, "bytes": 0.0}       # when the unit's stream is free, and what it has streamed so far
     firsts, nxt = _generations(tl, batch)
     heap = [(float(tl.waves[i].wave.begin - t0), i) for i in firsts]
     heapq.heapify(heap)
@@ -214,7 +237,8 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             kind, nbytes, scalar = cs.facts(c)
             fin = s + cs.issue["memory"] * f
             if kind == "store":                  # the stream serves its dirty lines; the wave drains it before it ends
-                unit["stream"] = max(unit["stream"], s) + nbytes * cs.dirty / cs.rate
+                unit["stream"] = max(unit["stream"], s) + cs.stream(unit["bytes"], nbytes * cs.dirty)
+                unit["bytes"] += nbytes * cs.dirty
                 d = max(fin, unit["stream"])
                 drain[i] = max(drain[i], d)
             elif scalar:
@@ -232,7 +256,8 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 first_load[i] = False
                 d = fin + lat
                 if not hot:
-                    unit["stream"] = max(unit["stream"], s) + nbytes / cs.rate
+                    unit["stream"] = max(unit["stream"], s) + cs.stream(unit["bytes"], nbytes)
+                    unit["bytes"] += nbytes
                     d = max(d, unit["stream"])
                 if prev_done[i] is not None:
                     d = max(d, prev_done[i] + cs.gap)
@@ -292,8 +317,52 @@ def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, fl
             if row == "mfma":
                 mfma[i] += cs.mfma * f
             issue[i] += cs.issue.get(row, cs.issue["alu"]) * f
-    return {"memory": mem / cs.rate, "lds": max(lds.values(), default=0.0), "mfma": max(mfma.values(), default=0.0),
+    return {"memory": cs.stream(0.0, mem) if pick is None else mem / cs.rate_max,
+            "lds": max(lds.values(), default=0.0), "mfma": max(mfma.values(), default=0.0),
             "issue": max(issue.values(), default=0.0)}
+
+
+def group_bytes(tl: Timeline, launch: Launch, model: Model) -> float:
+    """Mean bytes one traced workgroup asks of the memory stream: its cold loads, and its stores at the dirty-line
+    factor (what the replay charges)."""
+    cs = Costs(launch, model, 1.0)
+    total = 0.0
+    for members in tl.groups:
+        for i in members:
+            lab = tl.waves[i]
+            for e, row in enumerate(lab.rows):
+                kind, nbytes, scalar = cs.facts(lab.wave.events[e].code)
+                if row != "memory" or scalar:
+                    continue
+                if kind == "store":
+                    total += nbytes * cs.dirty
+                elif tl.mem.get(lab.stages[e] or "") != "hot":
+                    total += nbytes
+    return total / len(tl.groups) if tl.groups else 0.0
+
+
+def stream_shares(model: Model, grid: int, units: int, per_group: float):
+    """The traced unit's share of its own byte rate while a launch of `grid` workgroups streams.
+
+    The chip's stream is split evenly over the units that are streaming, and no unit gets more than its own rate.
+    Workgroups land on the units in turn: with more workgroups than units, every unit holds grid // units of them and
+    grid % units units hold one more. The units with fewer finish first, after (grid // units) x per_group bytes
+    each; the others then split the stream among themselves. Returns one share, or
+    [(bytes the unit has streamed until then, share), (inf, share)] when the launch has those two phases.
+    Measured on MI325X pure reads (g28, 2026-11-25): a fixed share of chip / units misses by 24-32 % on units that
+    hold one workgroup more than their neighbours."""
+    chip, unit = model.value("chip_bytes_per_us"), model.value("unit_bytes_per_us")
+
+    def share(n: int) -> float:
+        return min(1.0, chip / max(n, 1) / unit)
+    q, r = divmod(max(int(grid), 1), max(int(units), 1))
+    if q == 0 or r == 0 or per_group <= 0:
+        return share(min(max(int(grid), 1), int(units)))
+    return [(q * per_group, share(units)), (math.inf, share(r))]
+
+
+def first_share(share) -> float:
+    return float(share) if isinstance(share, (int, float)) else float(share[0][1])
 
 
 def unit_share(model: Model, cycles_per_us: float, active_units: int) -> float:

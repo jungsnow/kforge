@@ -242,7 +242,9 @@ JS = r"""
   fact('kernel', rep.kernel || 'n/a');
   fact('clock', clock ? (clock / 1000).toFixed(3) + ' GHz (trace)'
                       : 'unknown: cycles only (the model assumes 2.4 GHz, estimate)');
-  fact('unit share of the memory stream', rep.share.toFixed(3) + ' (model)');
+  const phases = rep.shares || [[null, rep.share]];
+  fact('unit share of the memory stream', phases.map((p, i) => p[1].toFixed(3) + (p[0] === null ? '' :
+       ' for the first ' + Math.round(p[0] / 1024) + ' KiB of the unit')).join(', then ') + ' (model)');
   fact('waves traced', rep.waves + (rep.skipped.length ? ' (+' + rep.skipped.length + ' left out)' : ''));
   const occ = rep.occupancy;
   fact('occupancy', occ ? occ.waves_per_simd + ' waves per SIMD, limited by ' + occ.limit + ' (VGPR ' + occ.vgpr +

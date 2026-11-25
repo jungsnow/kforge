@@ -1,16 +1,22 @@
 """Fit the memory-stream parameters of the machine model on traced launches of the pure read (milestone 1: by hand,
 once; the MoE kernels are never fitted).
 
-The quantity compared is a wave's instruction span: from the start of its first traced instruction to the end of its
-last, in the trace and in the replay. It leaves out the time between a wave's dispatch and its first instruction,
+The quantity compared is the launch's time on the traced unit: per batch of overlapping waves, from the first
+instruction of its first wave to the last instruction of its last wave, in the trace and in the replay (what the
+page shows as empirical and predicted). It leaves out the time between a wave's dispatch and its first instruction,
 which the model has no parameter for. The error of a set of launches is the mean, over launches, of
-|predicted - empirical| / empirical of the mean span of their waves. The fit is a coordinate search over
-multiplicative grids that narrow round by round; it changes no other parameter and adds none.
+|predicted - empirical| / empirical. The fit is a coordinate search over multiplicative grids that narrow round by
+round; it changes no other parameter and adds none.
+
+The mean span of a launch's waves is reported beside it and never fitted. With one workgroup on the unit the two are
+the same. With several they are not: the replay shares the unit's stream evenly among them, the hardware (MI325X,
+2026-11-25) serves them largely one after another, so the waves' own spans say how the stream is divided, not how
+fast it is.
 
 A sample is (launch, timeline, share). A float share is used as it is. An int is the number of units that stream at
-once: the share then follows the model that is being tried (the chip's byte rate split over those units, capped at
-the unit's own rate), so a launch on every unit of the chip measures the chip rate and says nothing about a unit
-alone. `identified` names the parameters the samples can tell apart.
+once, and ("grid", workgroups, bytes per workgroup) is a whole launch: the share then follows the model that is being
+tried (predict.unit_share, predict.stream_shares), so a launch on every unit of the chip measures the chip rate and
+says nothing about a unit alone. `identified` names the parameters the samples can tell apart.
 
     python -m kforge.roofline.fit --model knowledge/machines/mi325x.toml --fit JOB_DIR... [--holdout JOB_DIR...]
                                   [--write --node g28]
@@ -26,7 +32,7 @@ import tempfile
 from pathlib import Path
 
 from .model import Model, load_model
-from .predict import clock, predict, unit_share
+from .predict import clock, group_bytes, predict, stream_shares, unit_share
 from .timeline import Timeline, label
 from .trace import Launch, load_launch
 
@@ -36,38 +42,51 @@ TARGET = 0.15            # mean hold-out error the design asks for
 MOVES = 0.001            # a parameter is identified when halving or doubling it moves the error by more than this
 
 
-def share_of(sample: tuple, model: Model) -> float:
+def share_of(sample: tuple, model: Model):
     launch, _, s = sample
+    if isinstance(s, tuple) and s and s[0] == "grid":
+        units = int(model.value("units")) if "units" in model.params else 256
+        return stream_shares(model, s[1], units, s[2])
     if isinstance(s, int) and not isinstance(s, bool):
         return unit_share(model, clock(launch), s)
     return float(s)
 
 
-def lifetimes(launch: Launch, tl: Timeline, model: Model, share: float) -> tuple[float, float]:
-    """(empirical, predicted) mean instruction span of the launch's waves, in cycles."""
+def spans(launch: Launch, tl: Timeline, model: Model, share) -> tuple[float, float, float, float]:
+    """(empirical, predicted) time of the launch on the traced unit, then (empirical, predicted) mean instruction span
+    of its waves; in cycles. The first pair is per batch, first instruction to last, averaged over the batches."""
     p = predict(tl, launch, model, share)
-    emp, pred = [], []
-    for i, lab in enumerate(tl.waves):
-        ev = lab.wave.events
-        if not ev:
+    emp, pred, wemp, wpred = [], [], [], []
+    for batch in tl.batches:
+        ws = [i for i in batch if tl.waves[i].wave.events]
+        if not ws:
             continue
-        emp.append(ev[-1].end - ev[0].start)
-        pred.append(p.end[i][-1] - p.start[i][0])
-    n = len(emp) or 1
-    return sum(emp) / n, sum(pred) / n
+        ev = [tl.waves[i].wave.events for i in ws]
+        emp.append(max(e[-1].end for e in ev) - min(e[0].start for e in ev))
+        pred.append(max(p.end[i][-1] for i in ws) - min(p.start[i][0] for i in ws))
+        wemp += [e[-1].end - e[0].start for e in ev]
+        wpred += [p.end[i][-1] - p.start[i][0] for i in ws]
+    n, w = len(emp) or 1, len(wemp) or 1
+    return sum(emp) / n, sum(pred) / n, sum(wemp) / w, sum(wpred) / w
 
 
-def errors(samples: list[tuple], model: Model) -> list[tuple[float, float, float]]:
-    """(empirical span, predicted span, signed relative error) of every sample."""
+def lifetimes(launch: Launch, tl: Timeline, model: Model, share) -> tuple[float, float]:
+    """(empirical, predicted) time of the launch on the traced unit, in cycles."""
+    return spans(launch, tl, model, share)[:2]
+
+
+def errors(samples: list[tuple], model: Model) -> list[tuple[float, float, float, float]]:
+    """(empirical time, predicted time, its signed relative error, the same error of the mean wave span) of every
+    sample."""
     out = []
     for s in samples:
-        emp, pred = lifetimes(s[0], s[1], model, share_of(s, model))
-        out.append((emp, pred, (pred - emp) / emp if emp else 0.0))
+        emp, pred, wemp, wpred = spans(s[0], s[1], model, share_of(s, model))
+        out.append((emp, pred, (pred - emp) / emp if emp else 0.0, (wpred - wemp) / wemp if wemp else 0.0))
     return out
 
 
 def error(samples: list[tuple], model: Model) -> float:
-    errs = [abs(e) for _, _, e in errors(samples, model)]
+    errs = [abs(r[2]) for r in errors(samples, model)]
     return sum(errs) / len(errs) if errs else 0.0
 
 
@@ -95,23 +114,25 @@ def fit_memory(samples: list[tuple], model: Model, rounds: int = 4) -> Model:
 def identified(samples: list[tuple], model: Model) -> dict[str, bool]:
     """Per fitted parameter: does halving or doubling it (the load window: 2 less or 2 more) move any sample's
     predicted span? A parameter that moves nothing keeps its starting value, and the fit says nothing about it."""
-    base = [p for _, p, _ in errors(samples, model)]
+    base = [r[1] for r in errors(samples, model)]
     out = {}
     for name in PARAMS:
         v = model.params[name].value
         tries = [max(1, int(v) - 2), int(v) + 2] if name == "load_window" else [v * 0.5, v * 2.0]
         moved = 0.0
         for t in tries:
-            got = [p for _, p, _ in errors(samples, model.replace(**{name: t}))]
+            got = [r[1] for r in errors(samples, model.replace(**{name: t}))]
             moved = max([moved] + [abs(a - b) / b for a, b in zip(got, base) if b])
         out[name] = moved > MOVES
     return out
 
 
 # -- job directories -------------------------------------------------------------------------------------------------
-def load_job(job_dir: Path, units: int) -> list[tuple[str, tuple]]:
+def load_job(job_dir: Path, model: Model, fixed: bool = False) -> list[tuple[str, tuple]]:
     """[(label, sample)] of the traced launches of one fetched roofline job (its tar holds the manifest and the launch
-    directories). The sample carries the number of units streaming at once: the launch's workgroups, at most `units`."""
+    directories). The sample carries the launch's workgroup count and the bytes one traced workgroup streams; with
+    `fixed`, the number of units streaming at once instead (one share for the whole launch: the rule before
+    2026-11-25, kept to show what it misses)."""
     from .run import _unpack
     job_dir = Path(job_dir)
     tars = sorted(job_dir.glob("*.tar"))
@@ -126,9 +147,11 @@ def load_job(job_dir: Path, units: int) -> list[tuple[str, tuple]]:
             lau = load_launch(Path(tmp) / la["dir"], kernel=la["kernel"])
             if not lau.waves:
                 continue
-            active = min(int(la.get("grid") or units), units)
-            out.append((f"{man.get('case', '?')} {man.get('target', '?')} {man.get('regime', '?')}",
-                        (lau, label(lau, [], {}), active)))
+            tl = label(lau, [], {})
+            grid = int(la.get("grid") or len(tl.groups) or 1)
+            units = int(model.value("units")) if "units" in model.params else 256
+            spec = min(grid, units) if fixed else ("grid", grid, group_bytes(tl, lau, model))
+            out.append((f"{man.get('case', '?')} {man.get('target', '?')} {man.get('regime', '?')}", (lau, tl, spec)))
     return out
 
 
@@ -164,11 +187,15 @@ def main(argv=None) -> dict:
     ap.add_argument("--holdout", nargs="*", default=[], help="job directories to test the fitted file on")
     ap.add_argument("--write", action="store_true", help="put the fitted values of the identified parameters in the file")
     ap.add_argument("--node", default="", help="where the captures were taken (goes into the parameter's source)")
+    ap.add_argument("--fixed-share", action="store_true", help="one share per launch (chip rate / units streaming), "
+                    "the rule before 2026-11-25: for comparison only, never with --write")
     a = ap.parse_args(argv)
     model = load_model(Path(a.model))
     units = int(model.value("units")) if "units" in model.params else 256
-    fit_set = [s for d in a.fit for s in load_job(Path(d), units)]
-    hold_set = [s for d in a.holdout for s in load_job(Path(d), units)]
+    if a.fixed_share and a.write:
+        raise SystemExit("--fixed-share is for comparison: it does not write a cost file")
+    fit_set = [s for d in a.fit for s in load_job(Path(d), model, a.fixed_share)]
+    hold_set = [s for d in a.holdout for s in load_job(Path(d), model, a.fixed_share)]
     if not fit_set:
         raise SystemExit("no traced launch in the fit set")
     fs, hs = [s for _, s in fit_set], [s for _, s in hold_set]
@@ -180,20 +207,28 @@ def main(argv=None) -> dict:
         v0, v1 = model.params[name].value, fitted.params[name].value
         note = "" if known[name] else "not identified by these launches: kept"
         print(f"{name:20} {_fmt(name, v0):>12} {_fmt(name, v1):>12}  {note}")
-    print(f"{'launch':28} {'set':8} {'units':>5} {'MHz':>6} {'empirical':>10} {'start':>10} {'fitted':>10} {'error':>7}")
+    print(f"{'launch':28} {'set':8} {'units' if a.fixed_share else 'grid':>5} {'on unit':>7} {'MHz':>6} {'empirical':>10} "
+          f"{'start':>10} {'fitted':>10} {'error':>7} {'waves':>7}")
     for kind, group in (("fit", fit_set), ("holdout", hold_set)):
         before, after = errors([s for _, s in group], model), errors([s for _, s in group], fitted)
         for (name, s), b, f in zip(group, before, after):
-            print(f"{name:28} {kind:8} {s[2]:5d} {clock(s[0]):6.0f} {f[0]:10.0f} {b[1]:10.0f} {f[1]:10.0f} "
-                  f"{f[2] * 100:+6.1f}%")
+            grid = s[2][1] if isinstance(s[2], tuple) else s[2]
+            print(f"{name:28} {kind:8} {grid:5d} {len(s[1].groups):7d} {clock(s[0]):6.0f} {f[0]:10.0f} {b[1]:10.0f} "
+                  f"{f[1]:10.0f} {f[2] * 100:+6.1f}% {f[3] * 100:+6.1f}%")
+    def wave_error(group):
+        e = [abs(r[3]) for r in errors(group, fitted)]
+        return sum(e) / len(e) if e else None
     res = {"fit_error": error(fs, fitted), "fit_error_start": error(fs, model),
            "holdout_error": error(hs, fitted) if hs else None, "holdout_error_start": error(hs, model) if hs else None,
-           "values": {n: fitted.params[n].value for n in PARAMS}, "identified": known}
+           "holdout_wave_error": wave_error(hs), "values": {n: fitted.params[n].value for n in PARAMS},
+           "identified": known}
     print(f"mean |error| on the fit set: {res['fit_error_start'] * 100:.1f} % before, {res['fit_error'] * 100:.1f} % after")
     if hs:
         verdict = "within" if res["holdout_error"] <= TARGET else "MISSES"
         print(f"mean |error| on the hold-out set: {res['holdout_error_start'] * 100:.1f} % before, "
               f"{res['holdout_error'] * 100:.1f} % after: {verdict} the {TARGET * 100:.0f} % target")
+        print(f"mean |error| of the waves' own spans on the hold-out set: {res['holdout_wave_error'] * 100:.1f} % "
+              f"(how the unit's stream is divided among its workgroups; reported, not fitted)")
     if a.write:
         today = datetime.date.today().isoformat()
         where = f"fitted on pure read{', ' + a.node if a.node else ''} ({len(fs)} launches, mean error " \

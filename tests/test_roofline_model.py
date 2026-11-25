@@ -60,12 +60,15 @@ def test_units_are_a_count_of_the_machine():
     assert m.params["units"].value == 256 and m.params["units"].kind == "count"
 
 
-def test_the_mi325x_file_is_gfx942_and_says_it_is_not_measured():
+def test_the_mi325x_file_is_gfx942_and_says_what_is_measured():
+    """Fitted on g28's pure reads (2026-11-25): the stream values. Everything else is still gfx950's, and says so."""
     m = load_model(REPO / "knowledge/machines/mi325x.toml")
     g = load_model(SHIPPED)
-    assert m.arch == "gfx942" and set(m.params) == set(g.params)
-    assert m.params["units"].value == 304 and m.params["chip_bytes_per_us"].value == 4600000
-    copied = [p for n, p in m.params.items() if n not in ("units", "chip_bytes_per_us")]
+    assert m.arch == "gfx942" and set(m.params) == set(g.params) and m.params["units"].value == 304
+    fitted = {"chip_bytes_per_us", "load_window", "first_load_ns", "load_gap_ns"}
+    assert all(m.params[n].source.startswith("fitted on pure read, g28") and m.params[n].date == "2026-11-25"
+               for n in fitted)
+    assert 5_000_000 < m.params["chip_bytes_per_us"].value < 6_000_000          # below the 6 TB/s data sheet
+    copied = [p for n, p in m.params.items() if n not in fitted | {"units"}]
     assert all("copied from gfx950.toml; not measured on MI325X" in p.source and p.date == "2026-11-23" for p in copied)
     assert all(p.value == g.params[p.name].value for p in copied)
-    assert m.params["chip_bytes_per_us"].source.startswith("estimate:")

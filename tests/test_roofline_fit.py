@@ -98,3 +98,29 @@ def test_the_command_fits_job_directories(tmp_path, capsys):
     wrote = [n for n, ok in res["identified"].items() if ok]
     assert all(f"fitted on pure read, testnode" in block for block in cost.read_text().split("[[param]]")
                if any(f'name = "{n}"' in block for n in wrote))
+
+
+def test_a_whole_launch_sample_follows_the_model_through_its_phases():
+    """("grid", workgroups, bytes per workgroup): the shares come from the model that is being tried."""
+    from kforge.roofline.fit import share_of
+    from kforge.roofline.predict import stream_shares
+    lau, tl, _ = stream(32, 8, share=1.0)
+    sample = (lau, tl, ("grid", 400, 4096.0))             # the test model names no unit count: 256 units
+    assert share_of(sample, TRUE) == stream_shares(TRUE, 400, 256, 4096.0) and len(share_of(sample, TRUE)) == 2
+    slow = TRUE.replace(chip_bytes_per_us=TRUE.params["chip_bytes_per_us"].value / 4)
+    assert share_of(sample, slow)[0][1] == pytest.approx(share_of(sample, TRUE)[0][1] / 4)
+
+
+def test_the_launch_time_is_the_batch_span_and_the_wave_spans_are_reported_beside_it():
+    """Two workgroups on the unit that end at different times: the time of the launch is to the last end."""
+    from kforge.roofline.fit import errors, spans
+    lau, tl, share = stream(8, 8, share=1.0)
+    for lab in tl.waves[4:]:                               # the second workgroup's waves end 50 % later in the trace
+        ev = lab.wave.events
+        ev[-1] = dataclasses.replace(ev[-1], dur=ev[-1].dur + (ev[-1].end - ev[0].start) // 2)
+    emp, pred, wemp, wpred = spans(lau, tl, TRUE, share)
+    first = tl.waves[0].wave.events
+    assert emp == max(w.wave.events[-1].end for w in tl.waves) - min(w.wave.events[0].start for w in tl.waves)
+    assert emp > first[-1].end - first[0].start and wemp < emp and pred == pytest.approx(wpred, rel=0.2)
+    row = errors([(lau, tl, share)], TRUE)[0]
+    assert row[2] < 0 and row[3] < 0 and abs(row[2]) > abs(row[3])      # the replay ends before the late workgroup

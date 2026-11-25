@@ -10,7 +10,7 @@ from __future__ import annotations
 from .arcs import arrival, chain, is_chained, is_load, slack
 from .insn import mem_kind
 from .model import Model
-from .predict import RESOURCES, Costs, Prediction, demand, predict
+from .predict import RESOURCES, Costs, Prediction, demand, first_share, predict
 from .timeline import TOPDOWN, Labelled, Timeline, charge, key, stage_time, topdown
 from .trace import Launch
 
@@ -97,7 +97,8 @@ def _first_load(tl: Timeline, launch: Launch, members: list[int]) -> dict | None
             "latency": round(_mean(r[1] - r[0] for r in rows)), "waves": len(rows)}
 
 
-def report(launch: Launch, tl: Timeline, model: Model, share: float, resources: dict | None = None) -> dict:
+def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | None = None) -> dict:
+    """`share`: one share of the unit's byte rate, or the phases stream_shares gives."""
     pred = predict(tl, launch, model, share)
     cs = Costs(launch, model, share)
     stores_from_target = model.params["dirty_line_factor"].from_target if "dirty_line_factor" in model.params else False
@@ -172,7 +173,9 @@ def report(launch: Launch, tl: Timeline, model: Model, share: float, resources: 
             "first_load": _first_load(tl, launch, members),
             "notes": ["roof above predicted: the model is inconsistent for this role"] if roof > predicted else [],
             "stages": stages, "chains": _chain_of_longest_wait(tl, launch, members)})
-    return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": share, "waves": len(tl.waves),
+    phases = [[None if b == float("inf") else b, s] for b, s in cs.schedule]     # null: no limit (JSON has no inf)
+    return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": first_share(share),
+            "shares": phases, "waves": len(tl.waves),
             "skipped": [[str(w), why] for w, why in launch.skipped], "bad_groups": len(tl.bad_groups),
             "unknown_opcodes": list(tl.unknown), "missing_waits": tl.missing_waits,
             "occupancy": _occupancy(resources, model.arch), "roles": out_roles,

@@ -241,8 +241,12 @@ The model is of one compute unit:
 - a memory pipeline for vector loads and stores: a window of loads in flight per wave, a byte rate for the unit,
   completion in issue order per wave, a start-up latency for the first data-carrying load, whatever it reads, a
   separate cost for dirty lines, and near-zero cost for a later `hot` load;
-- the unit's byte rate is the smaller of its rate alone and its fair share of the chip stream; the share is one
-  number per launch, computed from the launch's grid and bytes and shown on the page;
+- the unit's byte rate is the smaller of its rate alone and its fair share of the chip stream; the share is
+  computed from the launch's grid and bytes and shown on the page. It is one number when the launch has no more
+  workgroups than the chip has units. With more, the chip's stream is split over the units that are still
+  streaming: the units that hold one workgroup fewer finish first, and the others then share the stream, so the
+  share has two phases (changed 2026-11-25 after the MI325X pure reads: one number per launch missed the time of a
+  unit with one workgroup more than its neighbours by 17 to 27 %);
 - LDS operations of one wave complete one latency apart, and the latency grows with the number of waves of the
   workgroup that use LDS;
 - one matrix unit per SIMD with the measured VALU overlap rule;
@@ -386,6 +390,9 @@ containers and targets ROCm 6.3).
 - **Workgroup identity** is inferred. If the rule fails for some launches, barriers cannot be replayed for them.
 - **One compute unit.** The other 255 units shape the memory stream. One share parameter per launch may be too
   coarse at 1 token, where blocks are few and unequal (HEADROOM.md: 288 blocks lose 23 to 45 % against 256).
+  2026-11-25: this risk was real, and the share now has two phases (see the unit's byte rate above). What stays
+  coarse: the model shares a unit's stream evenly among its workgroups, the hardware serves them largely one after
+  another, so the time of a launch on the unit is predicted and the spans of its single waves are not.
 - **Class table and timeline states** of the decoder are only partly confirmed.
 - **Load arrival** is seen only through waits. A load that nothing waits for has no empirical arrival time.
 - **The first-load latency** (about 1.0 us) is a measured fact with no known cause. The model carries it as a

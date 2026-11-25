@@ -17,7 +17,7 @@ from .diff import report
 from .marks import parse_marks
 from .model import load_model
 from .page import CSS, render
-from .predict import clock, predict, unit_share
+from .predict import group_bytes, predict, stream_shares
 from .timeline import label
 from .trace import load_launch
 
@@ -114,7 +114,7 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
         seen[la["kernel"]] = seen.get(la["kernel"], 0) + 1
         name = la["kernel"] if seen[la["kernel"]] == 1 else f"{la['kernel']}-{seen[la['kernel']]}"
         tl = label(lau, marks, frames)
-        share = unit_share(model, clock(lau), min(int(la.get("grid") or units), units))
+        share = stream_shares(model, int(la.get("grid") or units), units, group_bytes(tl, lau, model))
         rep = report(lau, tl, model, share, _resources(manifest, la["kernel"]))
         rep["stages_by"] = "inline chain" if frames else "innermost line"
         page = render(rep, tl, predict(tl, lau, model, share), f"{name} · {case} · {regime}", launch=lau)
