@@ -114,7 +114,7 @@ def test_if_free_ranks_the_memory_stage_above_the_consumer_whose_line_the_wait_c
     tl, lau = prog([LOAD, "s_waitcnt vmcnt(0)", "v_mfma_f32_16x16x32_bf16 v[20:23], v[2:5], v[14:17], 0"],
                    waits={1: [0]}, stages=["weights", "mfma", "mfma"])
     st = {s["name"]: s for s in report(lau, tl, MODEL, 1.0)["roles"][0]["stages"]}
-    assert st["weights"]["if_free_gain"] > 900 and st["mfma"]["if_free_gain"] == 20
+    assert st["weights"]["if_free_gain"] > 900 and st["mfma"]["if_free_gain"] == 4      # the MFMA's issue slot
 
 
 def test_a_roof_above_the_prediction_is_noted_not_hidden():

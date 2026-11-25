@@ -168,6 +168,14 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
     nbar = dict.fromkeys(batch, 0)
     arrived: dict[tuple[int, int], list[tuple[int, float]]] = {}
     unit = {"stream": 0.0, "bytes": 0.0}       # when the unit's stream is free, and what it has streamed so far
+    mfma_free: dict[tuple[int, int], float] = {}        # per SIMD: when its MFMA unit can start the next MFMA
+    needs = {}                                 # per wave: {event: the MFMA events whose result it reads}
+    for i in batch:
+        by = {}
+        for a in tl.waves[i].regs:
+            if tl.waves[i].rows[a.src] == "mfma":
+                by.setdefault(a.dst, []).append(a.src)
+        needs[i] = by
     firsts, nxt = _generations(tl, batch)
     heap = [(float(tl.waves[i].wave.begin - t0), i) for i in firsts]
     heapq.heapify(heap)
@@ -224,6 +232,11 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             pos[i] += 1
             go_on(i, end[i][e])
             continue
+        if needs[i].get(e):                 # an operand is the result of an MFMA that has not finished yet
+            ready = max(done[i][src] for src in needs[i][e])
+            if ready > t:
+                heapq.heappush(heap, (ready, i))
+                continue
         if row == "barrier" and lab.group not in bad and lab.group >= 0:
             k = nbar[i]
             nbar[i] += 1
@@ -263,13 +276,20 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                     d = max(d, prev_done[i] + cs.gap)
                 prev_done[i] = d
                 q.append(d)
-        elif row == "lds":                   # the wave goes on; its LDS results come back one latency apart
+        elif row == "lds":                   # the wave goes on; each LDS result comes back one latency after its issue
             lat = cs.lds["store" if cs.facts(c)[0] == "store" else "load"][lds_at[i]]
             fin = s + cs.issue["lds"] * f
-            d = (fin if prev_lds[i] is None else max(fin, prev_lds[i])) + lat
+            d = fin + lat                    # several can be in flight: MI355X traces, reads 48 to 72 cycles each
+            if prev_lds[i] is not None:      # ... and they return in issue order
+                d = max(d, prev_lds[i])
             prev_lds[i] = d
-        elif row == "mfma":
-            fin = d = s + cs.mfma * f
+        elif row == "mfma":                  # one issue slot of the wave; the SIMD's MFMA unit runs one at a time
+            sk = (lab.wave.id.se, lab.wave.id.simd)
+            if mfma_free.get(sk, 0.0) > t:
+                heapq.heappush(heap, (mfma_free[sk], i))
+                continue
+            fin = s + cs.issue["mfma"] * f
+            d = mfma_free[sk] = s + max(cs.mfma, cs.issue["mfma"] * f)        # the result, and the unit, after this
         elif row == "wait":
             own = t + cs.issue["wait"] * f
             fin = d = max([own] + [done[i][src] for src in waits[i].get(e, ())])
@@ -288,8 +308,10 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
 
 def bounds(tl: Timeline, launch: Launch, model: Model, batch: list[int], share: float = 1.0) -> dict[str, float]:
     """Each resource's busy time for the waves of one batch, with no dependency: cold bytes (stores counted
-    dirty_line_factor times) over the unit's rate; LDS, MFMA and issue per wave (count times cost, MFMA and issue
-    times the SIMD-share factor f, as the replay charges them), the busiest wave. Never above the replay."""
+    dirty_line_factor times) over the unit's rate; issue per wave (count times cost times the SIMD-share factor f,
+    as the replay charges it), the busiest wave; LDS per wave, its operations issued one after another and the last
+    one back one latency later; MFMA per SIMD, one MFMA time between two starts on its unit. Never above the
+    replay."""
     return demand(tl, Costs(launch, model, share), batch)
 
 
@@ -299,6 +321,8 @@ def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, fl
     mem = 0.0
     lds: Counter = Counter()
     mfma: Counter = Counter()
+    tail: dict = {}
+    lds_tail: dict = {}
     issue: Counter = Counter()
     for i in batch:
         lab = tl.waves[i]
@@ -313,12 +337,16 @@ def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, fl
                 elif tl.mem.get(lab.stages[e] or "") != "hot":
                     mem += nbytes
             elif row == "lds":
-                lds[i] += cs.lds["store" if kind == "store" else "load"][0]
+                lds[i] += cs.issue["lds"] * f
+                lds_tail[i] = max(lds_tail.get(i, 0.0), cs.lds["store" if kind == "store" else "load"][0])
             if row == "mfma":
-                mfma[i] += cs.mfma * f
+                sk = (lab.wave.id.se, lab.wave.id.simd)
+                mfma[sk] += 1
+                tail[sk] = max(tail.get(sk, 0.0), cs.issue["mfma"] * f)
             issue[i] += cs.issue.get(row, cs.issue["alu"]) * f
     return {"memory": cs.stream(0.0, mem) if pick is None else mem / cs.rate_max,
-            "lds": max(lds.values(), default=0.0), "mfma": max(mfma.values(), default=0.0),
+            "lds": max((v + lds_tail[i] for i, v in lds.items()), default=0.0),
+            "mfma": max(((n - 1) * max(cs.mfma, tail[sk]) + tail[sk] for sk, n in mfma.items()), default=0.0),
             "issue": max(issue.values(), default=0.0)}
 
 

@@ -247,8 +247,14 @@ The model is of one compute unit:
   streaming: the units that hold one workgroup fewer finish first, and the others then share the stream, so the
   share has two phases (changed 2026-11-25 after the MI325X pure reads: one number per launch missed the time of a
   unit with one workgroup more than its neighbours by 17 to 27 %);
-- LDS operations of one wave complete one latency apart, and the latency grows with the number of waves of the
-  workgroup that use LDS;
+- an LDS operation is done one latency after its issue, several of one wave can be in flight and they return in
+  issue order; the latency grows with the number of waves of the workgroup that use LDS (changed 2026-11-25: "one
+  latency apart" made the 1920 LDS reads of a `kx1` wave cost 115,000 cycles; in the MI355X traces a read is back
+  48 to 72 cycles after its own issue);
+- an MFMA takes one issue slot of its wave; the SIMD's MFMA unit runs one MFMA at a time, and an instruction that
+  reads the result waits for it (changed 2026-11-25: in the MI355X traces 91 to 100 % of the MFMA events last 4
+  cycles and two MFMA starts are never less than 19 cycles apart; charging every MFMA its full time counted the
+  instructions between two MFMAs twice);
 - one matrix unit per SIMD with the measured VALU overlap rule;
 - `s_waitcnt` ends when the instructions it waits for have completed; a barrier ends when every wave of the
   workgroup has reached it.

@@ -104,9 +104,11 @@ def test_lds_operations_of_different_workgroups_do_not_wait_for_each_other():
     assert [s["stalled_at_issue"] for s in p.wait_split] == [0, 0]
 
 
-def test_lds_operations_of_one_wave_complete_one_latency_apart():
+def test_lds_operations_of_one_wave_are_in_flight_together():
+    """MI355X traces, 2026-11-25: an LDS read is back 48 to 72 cycles after its own issue, also when the wave issued
+    another one just before. One latency apart (the rule until then) made 1920 reads of a wave cost 115,000 cycles."""
     p = predict(*prog([READ, READ, "s_waitcnt lgkmcnt(0)"], waits={2: [0, 1]}), MODEL)
-    assert p.done[0][:2] == [64, 124] and p.end[0] == [4, 8, 124]
+    assert p.done[0][:2] == [64, 68] and p.end[0] == [4, 8, 68]
 
 
 def test_lds_latency_grows_with_the_waves_of_the_workgroup_that_use_lds():
@@ -125,8 +127,32 @@ def test_a_free_lds_operation_costs_nothing_and_leaves_the_chain_alone():
     assert p.end[0] == [0, 4] and p.done[0] == [0, 64]
 
 
-def test_mfma_costs_its_chain_time():
-    assert predict(*prog([MFMA] * 2), MODEL).end[0] == [20, 40]
+def test_an_mfma_takes_one_issue_slot_and_its_unit_runs_one_at_a_time():
+    """MI355X traces, 2026-11-25: 91 to 100 % of the MFMA events last 4 cycles, the wave goes on while the MFMA runs.
+    The model had charged every MFMA its full time (20 here) and was 36 us too slow on a 128 us kernel."""
+    p = predict(*prog([MFMA] * 2), MODEL)
+    assert p.end[0] == [4, 24] and p.done[0] == [20, 40]            # the second starts when the unit is free
+
+
+def test_the_wave_goes_on_while_an_mfma_runs():
+    assert predict(*prog([MFMA, ADD, ADD]), MODEL).end[0] == [4, 8, 12]
+
+
+def test_a_reader_of_an_mfma_result_waits_for_it():
+    p = predict(*prog([MFMA, "v_add_f32 v1, v20, v3", ADD]), MODEL)
+    assert p.start[0][1] == 20 and p.end[0] == [4, 24, 28]
+
+
+def test_a_chained_mfma_waits_for_the_accumulator():
+    acc = "v_mfma_f32_16x16x32_bf16 v[20:23], v[10:13], v[14:17], v[20:23]"
+    assert predict(*prog([acc, ADD, acc]), MODEL).end[0] == [4, 8, 24]
+
+
+def test_two_waves_on_one_simd_share_its_mfma_unit():
+    p = predict(*prog([MFMA], waves=[(0, 0), (0, 1)]), MODEL)        # f = 1.5 for two slots on the SIMD
+    assert sorted(e[0] for e in p.end) == [6, 26]
+    p = predict(*prog([MFMA], waves=[(0, 0), (1, 0)]), MODEL)        # two SIMDs: two units
+    assert [e[0] for e in p.end] == [4, 4]
 
 
 def test_a_free_stage_costs_nothing():
@@ -142,26 +168,27 @@ def test_waves_start_at_their_offset_in_the_batch():
 def test_bounds_are_free_of_dependencies():
     tl, lau = prog([LOAD] * 4 + ["ds_read_b128 v[70:73], v41"] * 2 + [MFMA])
     b = bounds(tl, lau, MODEL, tl.batches[0])
-    assert b == {"memory": 4.0, "lds": 120.0, "mfma": 20.0, "issue": 28.0} and tuple(b) == RESOURCES
+    assert b == {"memory": 4.0, "lds": 68.0, "mfma": 4.0, "issue": 28.0} and tuple(b) == RESOURCES
 
 
-def test_the_lds_bound_is_the_busiest_wave_at_the_one_wave_latency():
+def test_the_lds_bound_is_the_busiest_wave_issued_in_a_row_plus_one_latency():
     m = MODEL.replace(lds_read=(60, 67, 74))
     tl, lau = prog([READ, READ])
-    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 120.0
+    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 2 * 4 + 60.0       # issued one after another, the last one back
     tl, lau = prog([[READ] * 2, [READ] * 3], waves=[(0, 0), (1, 0)])
-    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 180.0
+    assert bounds(tl, lau, m, tl.batches[0])["lds"] == 3 * 4 + 60.0
 
 
-def test_issue_and_mfma_bounds_are_per_wave_and_hot_bytes_are_skipped():
-    """The replay slows every wave of a shared SIMD by f and runs them side by side: the bound is the busiest wave,
-    not the sum over the SIMD (which would count the sharing twice)."""
+def test_the_issue_bound_is_per_wave_the_mfma_bound_per_simd_and_hot_bytes_are_skipped():
+    """The replay slows every wave of a shared SIMD by f and runs them side by side: the issue bound is the busiest
+    wave, not the sum over the SIMD (which would count the sharing twice). The SIMD has one MFMA unit: its bound is
+    one MFMA time between two starts, over all the waves of the SIMD."""
     tl, lau = prog([[ADD] * 3, [ADD], [LOAD]], waves=[(0, 0), (0, 1), (1, 0)], stage="x", mem={"x": "hot"})
     b = bounds(tl, lau, MODEL, tl.batches[0])
     assert b["issue"] == pytest.approx(3 * 4 * 1.5) and b["memory"] == 0.0
     tl, lau = prog([[MFMA] * 2, [MFMA] * 3], waves=[(0, 0), (0, 1)])
     b = bounds(tl, lau, MODEL, tl.batches[0])
-    assert b["mfma"] == pytest.approx(3 * 20 * 1.5) and b["issue"] == pytest.approx(3 * 4 * 1.5)
+    assert b["mfma"] == pytest.approx(4 * 20 + 4 * 1.5) and b["issue"] == pytest.approx(3 * 4 * 1.5)
 
 
 STORE = "global_store_dwordx4 v[0:1], v[2:5], off"
