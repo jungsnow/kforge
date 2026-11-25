@@ -25,7 +25,8 @@ def _props(path: Path) -> dict:
 
 def _hip_order() -> list:
     """sysfs device dirs in HIP order. HIP enumerates GPUs in KFD node order; rocm-smi / amd-smi use PCI order,
-    which differs on some nodes (mi355-b), so map through the KFD unique_id."""
+    which differs on some nodes (mi355-b), so map through the KFD unique_id. Where the driver gives a KFD node and
+    its DRM card different unique ids (g28, amdgpu 6.16.13), map through the node's DRM render minor instead."""
     drm = {}
     for uid in DRM.glob("card*/device/unique_id"):
         try:
@@ -37,7 +38,11 @@ def _hip_order() -> list:
     for _, p in nodes:
         pr = _props(p / "properties")
         if int(pr.get("simd_count", "0")) > 0:
-            out.append(drm.get(int(pr.get("unique_id", "-1"))))
+            dev = drm.get(int(pr.get("unique_id", "-1")))
+            minor = pr.get("drm_render_minor", "")
+            if dev is None and minor.isdigit() and (DRM / f"renderD{minor}" / "device").exists():
+                dev = DRM / f"renderD{minor}" / "device"
+            out.append(dev)
     return out
 
 
