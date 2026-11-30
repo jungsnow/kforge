@@ -290,3 +290,54 @@ def test_a_unit_with_one_workgroup_more_speeds_up_when_the_others_finish():
         b = bounds(tl, lau, m, batch, [(per_group, 0.01), (math.inf, 0.02)])
         assert b["memory"] == pytest.approx(per_group / 10.24 + per_group / 20.48)
         assert max(b.values()) <= end(phased) + 1
+
+
+# -- start-up (2026-11-30): the pipe, the wave's first instruction, the kernel arguments -------------------------------
+def test_loads_issued_together_arrive_one_latency_in_and_then_at_the_stream_rate():
+    """Four waves of one unit issue a load at once. The trace shows the first arrival one latency after the issue and
+    the next ones at the stream rate; serving the stream from the issue returned all four together at the latency."""
+    p = predict(*prog([LOAD], waves=[(s, 0) for s in range(4)]), MODEL, share=0.01)      # 100 cycles per KiB
+    assert sorted(d[0] for d in p.done) == [1004, 1104, 1204, 1304]
+
+
+def test_a_wave_starts_at_its_recorded_first_instruction():
+    """The time from a wave's dispatch to its first instruction is launch context, taken from the trace."""
+    import dataclasses
+    tl, lau = prog([ADD, ADD])
+    w = tl.waves[0].wave
+    w.events = [dataclasses.replace(e, start=e.start + 700) for e in w.events]       # first instruction 700 later
+    w.end += 700
+    p = predict(tl, lau, MODEL)
+    assert p.start[0][0] == 700 and p.end[0] == [704, 708]
+
+
+def test_kernel_argument_reads_take_their_recorded_latency():
+    """Scalar loads before any other memory or LDS instruction, covered by a wait that stalled: launch context."""
+    import dataclasses
+    from kforge.roofline.predict import Costs, argument_reads
+    texts = ["s_load_dwordx2 s[4:5], s[0:1], 0x0", "s_waitcnt lgkmcnt(0)", LOAD, "s_load_dword s6, s[0:1], 0x8"]
+    tl, lau = prog(texts, waits={1: [0]})
+    ev = tl.waves[0].wave.events
+    ev[1] = dataclasses.replace(ev[1], dur=900)                                   # the wait stalled 900 cycles
+    for k in (2, 3):
+        ev[k] = dataclasses.replace(ev[k], start=ev[k].start + 896)
+    cs = Costs(lau, MODEL, 1.0)
+    assert argument_reads(tl.waves[0], cs) == {0: 904}                            # from the issue to the wait's end
+    p = predict(tl, lau, MODEL)
+    assert p.done[0][0] == 904 and p.end[0][1] == 904
+    assert p.done[0][3] == p.end[0][3] + 100                                      # a later scalar load: hot latency
+    ev[1] = dataclasses.replace(ev[1], dur=4)                                     # a wait that did not stall: no record
+    assert argument_reads(tl.waves[0], cs) == {}
+
+
+def test_the_report_shows_the_start_up_it_took_from_the_trace():
+    import dataclasses
+    from kforge.roofline.diff import report
+    tl, lau = prog([ADD, ADD])
+    w = tl.waves[0].wave
+    w.events = [dataclasses.replace(e, start=e.start + 300) for e in w.events]
+    w.end += 300
+    r = report(lau, tl, MODEL, 1.0)
+    assert r["startup"] == {"first_instruction": 300, "arguments": None, "waves": 1}
+    assert r["roles"][0]["startup"]["first_instruction"] == 300
+    assert r["roles"][0]["empirical"] == r["roles"][0]["predicted"] == 308          # both count it, so it cancels

@@ -103,29 +103,29 @@ date = "2026-11-11"
 
 [[param]]
 name = "load_window"
-value = 7
+value = 8
 unit = "loads in flight per wave"
 kind = "cycles"
 means = "vector loads a wave keeps in flight before the next one stalls at issue"
-source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 3.3 %)"
+source = "the notes' value (gfx950-small-kernel-cost-model and the streaming lessons: about 8 loads of 16 B per lane in flight per wave); pure reads cannot tell 7 from 8, their kernel keeps 8 in flight"
 date = "2026-11-30"
 
 [[param]]
 name = "first_load_ns"
-value = 1452
+value = 485
 unit = "ns"
 kind = "time"
 means = "latency of a wave's first data-carrying (cold) load, issue to data"
-source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 3.3 %)"
+source = "read from the traces, mi355-b (MI355X): median latency of the first load with nothing queued ahead, 7 pure-read captures"
 date = "2026-11-30"
 
 [[param]]
 name = "load_latency_ns"
-value = 478
+value = 485
 unit = "ns"
 kind = "time"
 means = "latency of a later cold load, issue to data, with the chip loaded"
-source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 3.3 %)"
+source = "read from the traces, mi355-b (MI355X): median latency of the first load with nothing queued ahead, 7 pure-read captures"
 date = "2026-11-30"
 
 [[param]]
@@ -134,7 +134,7 @@ value = 28.9
 unit = "ns"
 kind = "time"
 means = "spacing of the returns of a wave's back-to-back cold loads (loads return in issue order)"
-source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 3.3 %)"
+source = "not identified by the MI355X pure reads (a plateau: values near it give the same error); the traces show about 27 ns between a wave's first two arrivals when a unit streams alone (32 workgroups)"
 date = "2026-11-30"
 
 [[param]]
@@ -148,11 +148,11 @@ date = "2026-11-11"
 
 [[param]]
 name = "unit_bytes_per_us"
-value = 102400
+value = 57901
 unit = "bytes per us"
 kind = "time"
 means = "cold bytes one compute unit streams alone, contiguous whole-line loads, 8 waves"
-source = "not below 57 KB/us: a unit streaming alone (pure read, 32 workgroups, mi355-b) reached that, limited by its waves' load window and latency, not by this cap; the value is the earlier note's (gfx950-small-kernel-cost-model, 90-115 KiB/us)"
+source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 4.5 %)"
 date = "2026-11-30"
 
 [[param]]
@@ -161,7 +161,7 @@ value = 7945148
 unit = "bytes per us"
 kind = "time"
 means = "HBM stream of the whole chip with 1024 or more streaming waves"
-source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 3.3 %)"
+source = "fitted on pure read, mi355-b (MI355X) (7 launches, mean error 4.5 %)"
 date = "2026-11-30"
 
 [[param]]

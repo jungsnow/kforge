@@ -120,6 +120,33 @@ def _simd_counts(tl: Timeline, batch: list[int]) -> Counter:
                                                        tl.waves[i].wave.id.slot) for i in batch})
 
 
+def _first_at(w) -> int:
+    """When the wave ran its first instruction, as recorded. The time from its dispatch to then is launch context
+    (what the previous dispatch left in the caches, the profiler's own start and stop), not the kernel's instructions:
+    13 to 20 ns after a dispatch that left the caches warm, 360 to 890 ns after a traced dispatch and at the first
+    call (MI355X, 2026-11-30). The replay starts the wave there; the report shows that time as a measured start-up."""
+    return w.events[0].start if w.events else w.begin
+
+
+def argument_reads(lab: Labelled, cs: "Costs") -> dict[int, int]:
+    """{event: recorded latency} of the wave's kernel-argument reads: the scalar loads it issues before any other
+    memory or LDS instruction, when the wait that covers one stalled (its latency is then exact). Their latency is
+    launch context like the start of the wave: 20 to 105 ns warm, 0.6 to 1.1 us after a traced dispatch."""
+    ev = lab.wave.events
+    cover: dict[int, list[int]] = {}
+    for a in lab.waits:
+        cover.setdefault(a.src, []).append(a.dst)
+    out = {}
+    for e, row in enumerate(lab.rows):
+        if row == "lds" or (row == "memory" and not cs.facts(ev[e].code)[2]):
+            break
+        if row == "memory":
+            w = min(cover.get(e, []), default=None)
+            if w is not None and ev[w].dur > 2 * cs.issue["wait"]:
+                out[e] = ev[w].end - ev[e].start
+    return out
+
+
 def _generations(tl: Timeline, batch: list[int]) -> tuple[list[int], dict[int, int]]:
     """(the first wave of each slot, {wave: the next wave of its slot}), slots ordered by recorded begin."""
     slots: dict[tuple, list[int]] = {}
@@ -178,7 +205,8 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 by.setdefault(a.dst, []).append(a.src)
         needs[i] = by
     firsts, nxt = _generations(tl, batch)
-    heap = [(float(tl.waves[i].wave.begin - t0), i) for i in firsts]
+    args = {i: argument_reads(tl.waves[i], cs) for i in batch}
+    heap = [(float(_first_at(tl.waves[i].wave) - t0), i) for i in firsts]
     heapq.heapify(heap)
     blocked: set[int] = set()
 
@@ -189,7 +217,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
             heapq.heappush(heap, (at, i))
         elif i in nxt:
             j = nxt[i]
-            gap = max(0, tl.waves[j].wave.begin - tl.waves[i].wave.end)
+            gap = max(0, _first_at(tl.waves[j].wave) - tl.waves[i].wave.end)
             heapq.heappush(heap, (at + gap, j))
 
     def last(i: int, e: int, fin: float) -> float:
@@ -256,7 +284,7 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 d = max(fin, unit["stream"])
                 drain[i] = max(drain[i], d)
             elif scalar:
-                d = fin + cs.hot
+                d = s + args[i][e] if e in args[i] else fin + cs.hot
             else:
                 q = inflight[i]
                 while q and q[0] <= t:
@@ -268,11 +296,14 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 hot = tl.mem.get(lab.stages[e] or "") == "hot"
                 lat = cs.first if first_load[i] else cs.hot if hot else cs.latency
                 first_load[i] = False
-                d = fin + lat
-                if not hot:
-                    unit["stream"] = max(unit["stream"], s) + cs.stream(unit["bytes"], nbytes * cs.cold)
+                if hot:
+                    d = fin + lat
+                else:       # the data comes one latency after the request at the earliest, and the unit's share of
+                    #         the stream spaces the arrivals of its cold loads in the order asked: arrivals begin one
+                    #         latency in and then flow at the stream rate (MI355X traces, 2026-11-30); a stream that
+                    #         ran from the issue served every early load during the latency and returned them in a burst
+                    unit["stream"] = d = max(fin + lat, unit["stream"] + cs.stream(unit["bytes"], nbytes * cs.cold))
                     unit["bytes"] += nbytes * cs.cold
-                    d = max(d, unit["stream"])
                 if prev_done[i] is not None:
                     d = max(d, prev_done[i] + cs.gap)
                 prev_done[i] = d

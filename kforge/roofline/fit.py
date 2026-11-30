@@ -21,7 +21,12 @@ says nothing about a unit alone. `identified` names the parameters the samples c
     python -m kforge.roofline.fit --model knowledge/machines/mi325x.toml --fit JOB_DIR... [--holdout JOB_DIR...]
                                   [--write --node g28]
 
-A job directory is what `kforge dev roofline` leaves for a pure-read case (dev/<op>/roofline/<tag>/)."""
+A job directory is what `kforge dev roofline` leaves for a pure-read case (dev/<op>/roofline/<tag>/).
+
+The latencies are read, not fitted: the first vector load of the earliest wave on the traced unit has nothing queued
+ahead of it, so the stalled wait that covers it gives the unloaded latency (MI355X median 480 ns, MI325X 420 ns over
+13 and 12 captures). Fitted to launch times, the latencies traded against the rates and came out at 1.45 and 1.93 us
+(2026-11-25), compensating a stream that served loads during their latency."""
 from __future__ import annotations
 
 import argparse
@@ -31,15 +36,17 @@ import re
 import tempfile
 from pathlib import Path
 
+from .insn import mem_kind
 from .model import Model, load_model
 from .predict import clock, group_bytes, predict, stream_shares, unit_share
 from .timeline import Timeline, label
 from .trace import Launch, load_launch
 
-PARAMS = ("unit_bytes_per_us", "chip_bytes_per_us", "load_window", "first_load_ns", "load_latency_ns", "load_gap_ns")
+PARAMS = ("unit_bytes_per_us", "chip_bytes_per_us", "load_window", "load_gap_ns")       # fitted
+LATENCIES = ("first_load_ns", "load_latency_ns")                                        # read from the traces
 FACTORS = (0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25, 1.5, 2.0)
 TARGET = 0.15            # mean hold-out error the design asks for
-MOVES = 0.001            # a parameter is identified when halving or doubling it moves the error by more than this
+MOVES = 0.001            # a parameter is identified when a small move either way raises the mean error by this much
 
 
 def share_of(sample: tuple, model: Model):
@@ -97,6 +104,30 @@ def _candidates(name: str, value, spread: float) -> list:
     return sorted({value * (f ** spread) for f in FACTORS})
 
 
+def first_latency_ns(samples: list[tuple], issue_cycles: float = 0.0) -> tuple[float, int] | None:
+    """(median latency in ns, captures) of the first vector load of the earliest wave on each sample's traced unit,
+    where the wait that covers it stalled: a load with nothing queued ahead of it. The latency counts from the end
+    of the load's issue (`issue_cycles` after its start), as the replay does."""
+    got = []
+    for launch, tl, _ in samples:
+        waves = [lab for lab in tl.waves if lab.wave.events]
+        if not waves or not launch.cycles_per_us:
+            continue
+        lab = min(waves, key=lambda x: x.wave.events[0].start)
+        ev = lab.wave.events
+        first = next((e for e, r in enumerate(lab.rows) if r == "memory" and not
+                      launch.code[ev[e].code].text.startswith(("s_load", "s_buffer_load"))
+                      and mem_kind(launch.code[ev[e].code].text) == "load"), None)
+        cover = [a.dst for a in lab.waits if a.src == first] if first is not None else []
+        if cover and ev[min(cover)].dur > 8:
+            got.append((ev[min(cover)].end - ev[first].start - issue_cycles) * 1000.0 / launch.cycles_per_us)
+    if not got:
+        return None
+    got.sort()
+    mid = len(got) // 2
+    return (got[mid] if len(got) % 2 else (got[mid - 1] + got[mid]) / 2), len(got)
+
+
 def fit_memory(samples: list[tuple], model: Model, rounds: int = 4) -> Model:
     """The model with PARAMS chosen to minimise `error` on the samples, everything else unchanged."""
     best, best_err = model, error(samples, model)
@@ -112,18 +143,17 @@ def fit_memory(samples: list[tuple], model: Model, rounds: int = 4) -> Model:
 
 
 def identified(samples: list[tuple], model: Model) -> dict[str, bool]:
-    """Per fitted parameter: does halving or doubling it (the load window: 2 less or 2 more) move any sample's
-    predicted span? A parameter that moves nothing keeps its starting value, and the fit says nothing about it."""
-    base = [r[1] for r in errors(samples, model)]
+    """Per fitted parameter: do the samples pin its value? Yes when moving it a little either way (the load window by
+    one, the others by 10 %) makes the fit error worse on both sides. A parameter on a plateau keeps the value it
+    had, and the fit says nothing about it: MI355X pure reads cannot tell a window of 7 from 8 (their kernel keeps 8
+    loads in flight), MI325X ones give the same error for any window from 3 to 8."""
+    base = error(samples, model)
     out = {}
     for name in PARAMS:
         v = model.params[name].value
-        tries = [max(1, int(v) - 2), int(v) + 2] if name == "load_window" else [v * 0.5, v * 2.0]
-        moved = 0.0
-        for t in tries:
-            got = [r[1] for r in errors(samples, model.replace(**{name: t}))]
-            moved = max([moved] + [abs(a - b) / b for a, b in zip(got, base) if b])
-        out[name] = moved > MOVES
+        tries = [max(1, int(v) - 1), int(v) + 1] if name == "load_window" else [v * 0.9, v * 1.1]
+        worse = [error(samples, model.replace(**{name: x})) > base + MOVES for x in tries if x != v]
+        out[name] = bool(worse) and all(worse)
     return out
 
 
@@ -199,6 +229,11 @@ def main(argv=None) -> dict:
     if not fit_set:
         raise SystemExit("no traced launch in the fit set")
     fs, hs = [s for _, s in fit_set], [s for _, s in hold_set]
+    lat = first_latency_ns(fs, model.value("issue_memory"))
+    if lat:
+        model = model.replace(**{n: round(lat[0]) for n in LATENCIES})
+        print(f"latencies read from the traces: {round(lat[0])} ns (median of {lat[1]} captures: the first load with "
+              f"nothing queued ahead)")
     fitted = fit_memory(fs, model)
     known = identified(fs, fitted)
     print(f"cost file {a.model} ({model.arch}, {units} units); {len(fs)} launches to fit, {len(hs)} held out")
@@ -235,6 +270,11 @@ def main(argv=None) -> dict:
                 f"{res['fit_error'] * 100:.1f} %)"
         changed = {n: _fmt(n, fitted.params[n].value) for n in PARAMS if known[n]}
         write_values(Path(a.model), changed, where, today)
+        if lat:
+            write_values(Path(a.model), {n: _fmt(n, fitted.params[n].value) for n in LATENCIES},
+                         f"read from the traces{', ' + a.node if a.node else ''}: median latency of the first load with "
+                         f"nothing queued ahead, {lat[1]} pure-read captures", today)
+            changed.update({n: "" for n in LATENCIES})
         print(f"wrote {', '.join(changed)} to {a.model}")
     return res
 

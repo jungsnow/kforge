@@ -246,6 +246,10 @@ JS = r"""
   fact('unit share of the memory stream', phases.map((p, i) => p[1].toFixed(3) + (p[0] === null ? '' :
        ' for the first ' + Math.round(p[0] / 1024) + ' KiB of the unit')).join(', then ') + ' (model)');
   fact('waves traced', rep.waves + (rep.skipped.length ? ' (+' + rep.skipped.length + ' left out)' : ''));
+  const su = rep.startup;
+  if (su) fact('start-up (trace, launch context)', 'first instruction ' + us(su.first_instruction) +
+       ' after the wave began' + (su.arguments === null || su.arguments === undefined ? '' :
+       '; kernel arguments back after ' + us(su.arguments)) + '; the replay starts each wave there');
   if (rep.cold_scale && rep.cold_scale < 0.999) fact('cold loads', (rep.cold_scale * 100).toFixed(0) +
        ' % of their bytes reached memory (L2 counters of this kernel); the model streams that share');
   const occ = rep.occupancy;

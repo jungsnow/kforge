@@ -239,8 +239,19 @@ The model is of one compute unit:
 
 - four SIMDs; a wave issues one instruction at a time; waves on one SIMD share its issue capacity;
 - a memory pipeline for vector loads and stores: a window of loads in flight per wave, a byte rate for the unit,
-  completion in issue order per wave, a start-up latency for the first data-carrying load, whatever it reads, a
-  separate cost for dirty lines, and near-zero cost for a later `hot` load;
+  completion in issue order per wave, a separate cost for dirty lines, and near-zero cost for a later `hot` load.
+  A cold load's data comes one latency after its request at the earliest, and the unit's share of the stream
+  spaces the arrivals of its cold loads in the order they were asked (changed 2026-11-30: the replay had served the
+  stream from the issue, so every early load was served during its latency and came back in a burst, and the fit
+  pushed the start-up latency to 1.45 us to make up for it). The latency is read from the traces, not fitted: the
+  first load of the earliest wave on the traced unit has nothing queued ahead of it (MI355X 485 ns, MI325X 408 ns).
+  The "first data-carrying load takes about 1.0 us" of HEADROOM.md is that latency plus the queue behind the other
+  waves' first loads;
+- launch context is taken from the trace, not modelled: a wave starts at its recorded first instruction, and its
+  kernel-argument reads (the scalar loads before any other memory or LDS instruction) return when the trace says.
+  Both are 13 to 105 ns after a dispatch that left the caches warm, and 0.4 to 1.1 us each for a dispatch traced
+  right after another traced dispatch and at the first call (MI355X, 2026-11-30). The page shows them as a measured
+  start-up;
 - the unit's byte rate is the smaller of its rate alone and its fair share of the chip stream; the share is
   computed from the launch's grid and bytes and shown on the page. It is one number when the launch has no more
   workgroups than the chip has units. With more, the chip's stream is split over the units that are still
@@ -313,7 +324,9 @@ On MI355X, kernel build `04-expert-major`, cases T1, T16 and T64:
    the launches that have none. The timed and traced builds have the same instruction stream.
 2. Empirical side, checked against HEADROOM.md on the same build and case, in the first-call mode it was measured
    in, by shares where the clock differs:
-   - at 1 token, the first data-carrying load of each kernel arrives about 1.0 us after it is issued;
+   - at 1 token, the first data-carrying load of each kernel arrives about 1.0 us after it is issued (2026-11-30:
+     0.8 to 1.3 us on the pages; the unloaded latency is about 0.5 us and the rest is the queue behind other
+     waves' first loads);
    - at 1 token, kernel 1 spends about a third of its wave time in loads stalled at issue and about a third waiting
      for data (36 % and 38 % on 2026-11-11);
    - at 64 tokens, the gate/up kernel shows its per-tile barrier and activation as a visible sync cost (an ablation

@@ -102,30 +102,30 @@ date = "2026-11-23"
 
 [[param]]
 name = "load_window"
-value = 4
+value = 8
 unit = "loads in flight per wave"
 kind = "cycles"
 means = "vector loads a wave keeps in flight before the next one stalls at issue"
-source = "fitted on pure read, g28 (MI325X) (6 launches, mean error 3.2 %)"
-date = "2026-11-25"
+source = "gfx950.toml's value; not identified by the MI325X pure reads (any window from 3 to 8 gives the same error)"
+date = "2026-11-30"
 
 [[param]]
 name = "first_load_ns"
-value = 1934
+value = 408
 unit = "ns"
 kind = "time"
 means = "latency of a wave's first data-carrying (cold) load, issue to data"
-source = "fitted on pure read, g28 (MI325X) (6 launches, mean error 3.2 %)"
-date = "2026-11-25"
+source = "read from the traces, g28 (MI325X): median latency of the first load with nothing queued ahead, 6 pure-read captures"
+date = "2026-11-30"
 
 [[param]]
 name = "load_latency_ns"
-value = 240
+value = 408
 unit = "ns"
 kind = "time"
 means = "latency of a later cold load, issue to data, with the chip loaded"
-source = "copied from gfx950.toml; not measured on MI325X (gfx950: notes: gfx950-small-kernel-cost-model (dependent batch of U cold loads in 240 ns + 63 ns x (U - 1)))"
-date = "2026-11-23"
+source = "read from the traces, g28 (MI325X): median latency of the first load with nothing queued ahead, 6 pure-read captures"
+date = "2026-11-30"
 
 [[param]]
 name = "load_gap_ns"
@@ -133,8 +133,8 @@ value = 63
 unit = "ns"
 kind = "time"
 means = "spacing of the returns of a wave's back-to-back cold loads (loads return in issue order)"
-source = "fitted on pure read, g28 (MI325X) (6 launches, mean error 3.2 %)"
-date = "2026-11-25"
+source = "gfx950.toml's earlier value; not identified by the MI325X pure reads (a plateau)"
+date = "2026-11-30"
 
 [[param]]
 name = "hot_load_ns"
@@ -156,12 +156,12 @@ date = "2026-11-23"
 
 [[param]]
 name = "chip_bytes_per_us"
-value = 5750000
+value = 5561217
 unit = "bytes per us"
 kind = "time"
 means = "HBM stream of the whole chip with 1024 or more streaming waves"
-source = "fitted on pure read, g28 (MI325X) (6 launches, mean error 3.2 %)"
-date = "2026-11-25"
+source = "fitted on pure read, g28 (MI325X) (6 launches, mean error 4.9 %)"
+date = "2026-11-30"
 
 [[param]]
 name = "dirty_line_factor"

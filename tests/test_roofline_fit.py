@@ -3,7 +3,7 @@ import dataclasses
 import pytest
 
 from kforge.roofline import fit
-from kforge.roofline.fit import PARAMS, error, fit_memory, identified, lifetimes, write_values
+from kforge.roofline.fit import LATENCIES, PARAMS, error, first_latency_ns, fit_memory, identified, lifetimes, write_values
 from kforge.roofline.predict import clock, predict, unit_share
 from conftest import REPO
 from roofline_util import model, prog
@@ -42,14 +42,21 @@ def test_lifetimes_are_instruction_spans():
 
 
 def test_the_fit_recovers_a_known_model():
-    samples = [stream(8, 4, 1.0), stream(16, 8, 0.5), stream(24, 4, 0.25)]
-    start = TRUE.replace(unit_bytes_per_us=1024000, first_load_ns=1400)
+    samples = [stream(16, 4, 0.25), stream(32, 8, 0.125), stream(24, 4, 0.0625)]
+    start = TRUE.replace(unit_bytes_per_us=1024000, load_gap_ns=80)
     assert error(samples, TRUE) < 1e-6 and error(samples, start) > 0.05
     fitted = fit_memory(samples, start)
     assert error(samples, fitted) < 0.02
-    assert set(PARAMS) == {"unit_bytes_per_us", "chip_bytes_per_us", "load_window", "first_load_ns",
-                           "load_latency_ns", "load_gap_ns"}
+    assert set(PARAMS) == {"unit_bytes_per_us", "chip_bytes_per_us", "load_window", "load_gap_ns"}
+    assert set(LATENCIES) == {"first_load_ns", "load_latency_ns"}
     assert isinstance(fitted.params["load_window"].value, int) and fitted.params["load_window"].value >= 1
+
+
+def test_the_latency_is_read_from_the_first_load_with_nothing_queued_ahead():
+    """TRUE's first load comes 700 ns after its issue; the measure reads it back from the trace (TRUE's replay)."""
+    samples = [stream(8, 4, 1.0), stream(16, 8, 0.5), stream(24, 4, 0.25)]
+    lat, n = first_latency_ns(samples, TRUE.value("issue_memory"))
+    assert n == 3 and lat == pytest.approx(700, abs=1)
 
 
 def test_launches_on_many_units_measure_the_chip_rate_not_the_unit(tmp_path):
@@ -95,6 +102,7 @@ def test_the_command_fits_job_directories(tmp_path, capsys):
     assert "1 launches to fit, 1 held out" in text and "hold-out set" in text and "T1" in text
     assert res["holdout_error"] == pytest.approx(res["fit_error"]) and res["fit_error"] <= res["fit_error_start"]
     assert set(res["identified"]) == set(PARAMS)
+    assert "read from the traces, testnode" in [b for b in cost.read_text().split("[[param]]") if 'name = "first_load_ns"' in b][0]
     wrote = [n for n, ok in res["identified"].items() if ok]
     assert all(f"fitted on pure read, testnode" in block for block in cost.read_text().split("[[param]]")
                if any(f'name = "{n}"' in block for n in wrote))

@@ -12,7 +12,7 @@ def test_shipped_model_loads_and_converts():
     assert m.arch == "gfx950" and m.params["mfma"].value == 19 and m.params["dirty_line_factor"].from_target
     assert m.cycles("first_load_ns", 2380.0) == pytest.approx(m.params["first_load_ns"].value * 2.38)   # ns at 2.38 GHz
     assert m.cycles("mfma", 2380.0) == 19
-    assert m.bytes_per_cycle("unit_bytes_per_us", 2000.0) == pytest.approx(51.2)
+    assert m.bytes_per_cycle("unit_bytes_per_us", 2000.0) == pytest.approx(m.params["unit_bytes_per_us"].value / 2000)
     assert all(p.source and p.date and p.means for p in m.params.values())
 
 
@@ -29,7 +29,8 @@ def test_shipped_model_has_every_parameter_the_predictor_reads():
 
 def test_replace_returns_a_new_model():
     m = load_model(SHIPPED)
-    assert m.replace(load_window=4).params["load_window"].value == 4 and m.params["load_window"].value == 7
+    w = m.params["load_window"].value
+    assert m.replace(load_window=w + 3).params["load_window"].value == w + 3 and m.params["load_window"].value == w
 
 
 def test_replace_of_an_unknown_parameter_fails():
@@ -61,17 +62,17 @@ def test_units_are_a_count_of_the_machine():
 
 
 def test_the_mi325x_file_is_gfx942_and_says_what_is_measured():
-    """Fitted on g28's pure reads (2026-11-25): the stream values. Everything else is still gfx950's, and says so."""
+    """g28's pure reads (2026-11-25, refitted 2026-11-30): stream rate and gap fitted, latencies read from the traces,
+    the window not identified (gfx950's value); everything else is still gfx950's, and says so."""
     m = load_model(REPO / "knowledge/machines/mi325x.toml")
     g = load_model(SHIPPED)
     assert m.arch == "gfx942" and set(m.params) == set(g.params) and m.params["units"].value == 304
-    fitted = {"chip_bytes_per_us", "load_window", "first_load_ns", "load_gap_ns"}
-    assert all(m.params[n].source.startswith("fitted on pure read, g28") and m.params[n].date == "2026-11-25"
-               for n in fitted)
+    fitted, read = {"chip_bytes_per_us"}, {"first_load_ns", "load_latency_ns"}
+    assert all(m.params[n].source.startswith("fitted on pure read, g28") for n in fitted)
+    assert all(m.params[n].source.startswith("read from the traces, g28") for n in read)
+    assert m.params["load_window"].source.startswith("gfx950.toml's value; not identified")
+    assert "not identified" in m.params["load_gap_ns"].source
     assert 5_000_000 < m.params["chip_bytes_per_us"].value < 6_000_000          # below the 6 TB/s data sheet
-    copied = [p for n, p in m.params.items() if n not in fitted | {"units"}]
+    assert 300 < m.params["first_load_ns"].value < 600                           # the traces show 321 to 539 ns
+    copied = [p for n, p in m.params.items() if n not in fitted | read | {"units", "load_window", "load_gap_ns"}]
     assert all("copied from gfx950.toml; not measured on MI325X" in p.source and p.date == "2026-11-23" for p in copied)
-    later = {n for n, p in g.params.items() if p.date > "2026-11-23"}      # fitted on MI355X after the copy was made
-    assert later == {"unit_bytes_per_us", "chip_bytes_per_us", "load_window", "first_load_ns", "load_latency_ns",
-                     "load_gap_ns"}
-    assert all(p.value == g.params[p.name].value for p in copied if p.name not in later)

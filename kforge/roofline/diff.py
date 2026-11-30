@@ -10,7 +10,7 @@ from __future__ import annotations
 from .arcs import arrival, chain, is_chained, is_load, slack
 from .insn import mem_kind
 from .model import Model
-from .predict import RESOURCES, Costs, Prediction, demand, first_share, predict
+from .predict import RESOURCES, Costs, Prediction, _first_at, argument_reads, demand, first_share, predict
 from .timeline import TOPDOWN, Labelled, Timeline, charge, key, stage_time, topdown
 from .trace import Launch
 
@@ -79,6 +79,14 @@ def _chain_of_longest_wait(tl: Timeline, launch: Launch, members: list[int]) -> 
     return [{"wave": str(lab.wave.id), "wait_cycles": dur, "steps": steps}]
 
 
+def _startup(tl: Timeline, cs: Costs, members: list[int]) -> dict:
+    """Launch context the replay takes from the trace, in cycles: mean time from a wave's dispatch to its first
+    instruction, and mean wait for its kernel arguments (the waves where a wait stalled on them)."""
+    gaps = [_first_at(tl.waves[i].wave) - tl.waves[i].wave.begin for i in members]
+    args = [max(a.values()) for a in (argument_reads(tl.waves[i], cs) for i in members) if a]
+    return {"first_instruction": _mean(gaps), "arguments": _mean(args) if args else None, "waves": len(members)}
+
+
 def _first_load(tl: Timeline, launch: Launch, members: list[int]) -> dict | None:
     """The first data-carrying vector load of each wave: when it was issued and when a wait saw its data."""
     rows = []
@@ -130,7 +138,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | 
         for i in members:
             lab = tl.waves[i]
             ev = lab.wave.events
-            pdur = _pred_durations(lab, pred, i, lab.wave.begin - t0[i])
+            pdur = _pred_durations(lab, pred, i, _first_at(lab.wave) - t0[i])
             for k, v in stage_time(lab).items():
                 emp_st[k] = emp_st.get(k, 0) + v
             srcs: dict[int, list[int]] = {}
@@ -170,7 +178,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | 
             "topdown": {b: _mean(t[b] for t in td) for b in TOPDOWN},
             "predicted_split": {b: _mean(pred.wait_split[i][b] for i in members)
                                 for b in ("stalled_at_issue", "waiting_for_data", "barrier")},
-            "first_load": _first_load(tl, launch, members),
+            "first_load": _first_load(tl, launch, members), "startup": _startup(tl, cs, members),
             "notes": (["roof above predicted: the model is inconsistent for this role"] if roof > predicted else [])
             + ([f"the launch beat the model's {max(mean_b, key=mean_b.get)} bound (roof above empirical): the model "
                 f"counts work the hardware did not do here, or gives this unit too small a share"]
@@ -179,6 +187,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | 
     phases = [[None if b == float("inf") else b, s] for b, s in cs.schedule]     # null: no limit (JSON has no inf)
     return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": first_share(share),
             "shares": phases, "cold_scale": float(getattr(launch, "cold_scale", 1.0) or 1.0), "waves": len(tl.waves),
+            "startup": _startup(tl, cs, list(range(len(tl.waves)))),
             "skipped": [[str(w), why] for w, why in launch.skipped], "bad_groups": len(tl.bad_groups),
             "unknown_opcodes": list(tl.unknown), "missing_waits": tl.missing_waits,
             "occupancy": _occupancy(resources, model.arch), "roles": out_roles,
