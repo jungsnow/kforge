@@ -101,6 +101,8 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
         raise ValueError(f"{path} is a cost file for {model.arch}, but the capture ran on {arch}")
     units = int(model.value("units")) if "units" in model.params else MAX_UNITS
     case, regime = manifest.get("case", "case"), manifest.get("regime", "regime")
+    cold_path = out_dir / "cold.json"       # per kernel: the share of cold-load bytes that reached memory (cold.py)
+    cold = json.loads(cold_path.read_text()) if cold_path.exists() else {}
     written, reports, untraced, left_out = [], {}, list(manifest.get("untraced") or []), []
     seen: dict[str, int] = {}
     for la in manifest.get("launches") or []:
@@ -111,6 +113,7 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
             else:
                 untraced.append(la["kernel"])
             continue
+        lau.cold_scale = float((cold.get(la["kernel"]) or {}).get("scale", 1.0))
         seen[la["kernel"]] = seen.get(la["kernel"], 0) + 1
         name = la["kernel"] if seen[la["kernel"]] == 1 else f"{la['kernel']}-{seen[la['kernel']]}"
         tl = label(lau, marks, frames)
@@ -128,6 +131,7 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
     dest.mkdir(parents=True, exist_ok=True)
     keep = ["index.html", "report.json", "manifest.json", *(f for _, f in written), *names]
     keep += ["inline.json"] if inline_path.exists() else []
+    keep += ["cold.json"] if cold_path.exists() else []
     for f in keep:
         shutil.copyfile(out_dir / f, dest / f)
     return [dest / "index.html"] + [dest / f for _, f in written]

@@ -63,6 +63,7 @@ class Costs:
         self.rate = self.unit_rate * self.schedule[0][1]              # bytes per cycle of the first phase
         self.rate_max = self.unit_rate * max(s for _, s in self.schedule)
         self.dirty = model.value("dirty_line_factor")
+        self.cold = float(getattr(launch, "cold_scale", 1.0) or 1.0)      # see Launch.cold_scale
         self.code = launch.code
         self._facts: dict[int, tuple] = {}
 
@@ -269,8 +270,8 @@ def _replay(tl, cs: Costs, batch, free, bad, start, end, done, split):
                 first_load[i] = False
                 d = fin + lat
                 if not hot:
-                    unit["stream"] = max(unit["stream"], s) + cs.stream(unit["bytes"], nbytes)
-                    unit["bytes"] += nbytes
+                    unit["stream"] = max(unit["stream"], s) + cs.stream(unit["bytes"], nbytes * cs.cold)
+                    unit["bytes"] += nbytes * cs.cold
                     d = max(d, unit["stream"])
                 if prev_done[i] is not None:
                     d = max(d, prev_done[i] + cs.gap)
@@ -335,7 +336,7 @@ def demand(tl: Timeline, cs: Costs, batch: list[int], pick=None) -> dict[str, fl
                 if kind == "store":
                     mem += nbytes * cs.dirty
                 elif tl.mem.get(lab.stages[e] or "") != "hot":
-                    mem += nbytes
+                    mem += nbytes * cs.cold
             elif row == "lds":
                 lds[i] += cs.issue["lds"] * f
                 lds_tail[i] = max(lds_tail.get(i, 0.0), cs.lds["store" if kind == "store" else "load"][0])
@@ -365,7 +366,7 @@ def group_bytes(tl: Timeline, launch: Launch, model: Model) -> float:
                 if kind == "store":
                     total += nbytes * cs.dirty
                 elif tl.mem.get(lab.stages[e] or "") != "hot":
-                    total += nbytes
+                    total += nbytes * cs.cold
     return total / len(tl.groups) if tl.groups else 0.0
 
 

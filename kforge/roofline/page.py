@@ -246,6 +246,8 @@ JS = r"""
   fact('unit share of the memory stream', phases.map((p, i) => p[1].toFixed(3) + (p[0] === null ? '' :
        ' for the first ' + Math.round(p[0] / 1024) + ' KiB of the unit')).join(', then ') + ' (model)');
   fact('waves traced', rep.waves + (rep.skipped.length ? ' (+' + rep.skipped.length + ' left out)' : ''));
+  if (rep.cold_scale && rep.cold_scale < 0.999) fact('cold loads', (rep.cold_scale * 100).toFixed(0) +
+       ' % of their bytes reached memory (L2 counters of this kernel); the model streams that share');
   const occ = rep.occupancy;
   fact('occupancy', occ ? occ.waves_per_simd + ' waves per SIMD, limited by ' + occ.limit + ' (VGPR ' + occ.vgpr +
                           ', LDS ' + occ.lds + ' B; compiler)' : 'n/a');

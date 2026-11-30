@@ -178,7 +178,7 @@ def report(launch: Launch, tl: Timeline, model: Model, share, resources: dict | 
             "stages": stages, "chains": _chain_of_longest_wait(tl, launch, members)})
     phases = [[None if b == float("inf") else b, s] for b, s in cs.schedule]     # null: no limit (JSON has no inf)
     return {"kernel": launch.kernel, "cycles_per_us": launch.cycles_per_us, "share": first_share(share),
-            "shares": phases, "waves": len(tl.waves),
+            "shares": phases, "cold_scale": float(getattr(launch, "cold_scale", 1.0) or 1.0), "waves": len(tl.waves),
             "skipped": [[str(w), why] for w, why in launch.skipped], "bad_groups": len(tl.bad_groups),
             "unknown_opcodes": list(tl.unknown), "missing_waits": tl.missing_waits,
             "occupancy": _occupancy(resources, model.arch), "roles": out_roles,

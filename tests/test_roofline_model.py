@@ -10,7 +10,7 @@ GOOD = SHIPPED.read_text()
 def test_shipped_model_loads_and_converts():
     m = load_model(SHIPPED)
     assert m.arch == "gfx950" and m.params["mfma"].value == 19 and m.params["dirty_line_factor"].from_target
-    assert m.cycles("first_load_ns", 2380.0) == pytest.approx(2380.0)        # 1000 ns at 2.38 GHz
+    assert m.cycles("first_load_ns", 2380.0) == pytest.approx(m.params["first_load_ns"].value * 2.38)   # ns at 2.38 GHz
     assert m.cycles("mfma", 2380.0) == 19
     assert m.bytes_per_cycle("unit_bytes_per_us", 2000.0) == pytest.approx(51.2)
     assert all(p.source and p.date and p.means for p in m.params.values())

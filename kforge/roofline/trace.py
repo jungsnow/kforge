@@ -66,6 +66,8 @@ class Launch:
     waves: list[Wave]
     skipped: list[tuple[WaveId, str]]
     cycles_per_us: float | None
+    cold_scale: float = 1.0     # share of the bytes of its cold loads that reached memory, from the L2 counters of the
+    #                             same kernel (roofline/cold.py); 1.0 = not measured, every such byte is counted
 
 
 def _int(v) -> int:
