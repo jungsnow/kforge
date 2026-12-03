@@ -224,16 +224,21 @@ def test_roofline_capture_packs_what_the_mac_reads(ne, tmp_path, monkeypatch):
                             resources={"_Z10k1_i512_t14Args": {"vgpr": 64, "lds": 0, "waves_per_simd": 8}},
                             globals=["k1_i512_t1", "kx0_s9"], isa_sha="x" if extra else "y")
 
+    ran = []
+
     def fake_run(cmd, job, log, timeout):
+        ran.append(cmd)
         d = Path(cmd[cmd.index("-d") + 1])
         name = "ui_output_agent_5_dispatch_330"
         code = [("global_load_dwordx4 v[2:5], v[6:7], off", 3, "/n/kernel.cu", 0x40),
                 ("s_endpgm", 4, "/n/kernel.cu", 0x48)]
-        write_launch(d / "host" / name, [{"simd": s, "events": [(0, 4, 0, 4, 0), (4, 11, 0, 4, 1)], "end": 8}
-                                         for s in range(4)], code)
-        (d / "host" / f"stats_{name}.csv").write_text(
-            '"CodeObj","Vaddr","Instruction","Hitcount","Latency","Stall","Idle","Source"\n'
-            '1,64,"; _Z10k1_i512_t14Args",0,0,0,0,""\n')
+        if "--att" in cmd and cmd[cmd.index("--kernel-include-regex") + 1] == "k1_i512_t1":   # kx0 leaves no wave
+            write_launch(d / "host" / name, [{"simd": s, "events": [(0, 4, 0, 4, 0), (4, 11, 0, 4, 1)], "end": 8}
+                                             for s in range(4)], code)
+            (d / "host" / f"stats_{name}.csv").write_text(
+                '"CodeObj","Vaddr","Instruction","Hitcount","Latency","Stall","Idle","Source"\n'
+                '1,64,"; _Z10k1_i512_t14Args",0,0,0,0,""\n')
+        (d / "host").mkdir(parents=True, exist_ok=True)
         (d / "host" / "5_kernel_trace.csv").write_text(
             '"Kernel_Name","Workgroup_Size_X","Grid_Size_X"\n"k1_i512_t1(Args) [clone .kd]",256,8192\n'
             '"kx0_s9(Args) [clone .kd]",256,256\n')
@@ -259,8 +264,10 @@ def test_roofline_capture_packs_what_the_mac_reads(ne, tmp_path, monkeypatch):
     assert prof["artifacts"] == ["roofline_cand.tar"] and c["isa_same"] and c["error"] is None, c
     assert c["inline_object"] == "kernel-hip-amdgcn-amd-amdhsa-gfx950.out"
     assert c["inline_match"] == {"kernel-hip-amdgcn-amd-amdhsa-gfx950.out": 1.0}
-    assert c["launches"] == [{"kernel": "k1_i512_t1", "dispatch": 330, "dir": "host/ui_output_agent_5_dispatch_330",
+    assert c["launches"] == [{"kernel": "k1_i512_t1", "dispatch": 330, "dir": "pass0/host/ui_output_agent_5_dispatch_330",
                               "waves": 4, "grid": 32}] and c["untraced"] == ["kx0_s9"]
+    # one listing run without the thread trace, then one traced run per kernel, in launch order
+    assert ["--att" in cmd for cmd in ran] == [False, True, True] and c["passes"] == ["k1_i512_t1", "kx0_s9"]
     pages = run.build_pages(tmp_path / "repo", "glm53moe", job.cand, jd, {"status": "ok", "profile": prof})
     assert sorted(p.name for p in pages) == ["index.html", "k1_i512_t1.html"]
     rep = json.loads((jd / "report.json").read_text())["k1_i512_t1"]
@@ -446,3 +453,35 @@ def test_on_the_ops_own_arch_nothing_changes(ne, tmp_path, monkeypatch):
     assert ne.foreign(job) == "" and ne.foreign(_foreign_job(tmp_path)) == "gfx950"
     ne.prebuild(job)
     assert ("kernel.cu", ()) in built and ("kernel.cu", ("-gline-tables-only",)) in built
+
+
+def test_trace_only_traces_the_named_kernels_and_refuses_a_regex_that_names_none(ne, tmp_path, monkeypatch):
+    """A traced dispatch slows the start of the dispatch after it (MI355X, 2026-11-30): `--trace-only k2_i512_n1`
+    traces k2 alone, so the dispatch before it runs untraced."""
+    import types
+    from pathlib import Path
+    from kforge.node import hipext
+    ran = []
+
+    def fake_build(job, src_dir, source="kernel.cu", extra=()):
+        bdir = tmp_path / f"{source}-{'traced' if extra else 'timed'}"
+        bdir.mkdir(exist_ok=True)
+        (bdir / "k-hip-amdgcn-amd-amdhsa-gfx950.s").write_text("\tglobal_load_dwordx4 v[0:3], v4, off\n")
+        return hipext.Built(True, "c" * 24, so=str(bdir / "kf.so"), globals=["k1h_i512_t1", "k2_i512_n1"])
+
+    def fake_run(cmd, job, log, timeout):
+        ran.append(cmd)
+        return "no output"
+
+    monkeypatch.setattr(ne, "build", fake_build)
+    monkeypatch.setattr(ne, "_run_group", fake_run)
+    monkeypatch.setattr(ne.inline, "chains", lambda *a: {})
+    job = types.SimpleNamespace(cfg={"att_decoder": "/opt/att", "optests": "/o"}, arch="gfx950", dir=tmp_path,
+                                cand=tmp_path, work=tmp_path, mode="roofline",
+                                extra={"cases": ["T1"], "trace_only": "k2_i512_n1"})
+    c = ne.roofline(job, [("cand", fake_build(job, tmp_path), 19)], None)["cand"]
+    cmd = ran[0]
+    assert cmd[cmd.index("--kernel-include-regex") + 1] == "k2_i512_n1" and c["trace_only"] == "k2_i512_n1"
+    assert c["untraced"] == ["k2_i512_n1"]                  # k1h is left out on purpose, not "untraced"
+    job.extra["trace_only"] = "kx9"
+    assert "matches none" in ne.roofline(job, [("cand", fake_build(job, tmp_path), 19)], None)["cand"]["error"]

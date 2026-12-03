@@ -685,6 +685,24 @@ def roofline_launches(d: Path, launched: list, grids: dict) -> tuple:
     return out, [k for k in launched if k not in traced]
 
 
+def roofline_passes(job, traced, runner: list, d: Path, only: str) -> list:
+    """The --kernel-include-regex of each traced run. A traced dispatch slows the start of the dispatch right after
+    it (MI355X, 2026-12-03: k2 at one token took 7.95 us traced after a traced k1h and 4.28 us traced alone, its first
+    instruction 0.66 us against 13 ns after the wave began), so every kernel the case launches gets its own run, in
+    launch order; one run lists them first, without the thread trace. A build of one kernel, or --trace-only, needs
+    no list."""
+    if only:
+        return [only]
+    if len(traced.globals) <= 1:
+        return [_kernels(traced)]
+    lst = d / "list"
+    lst.mkdir(parents=True, exist_ok=True)
+    _run_group(["rocprofv3", "--kernel-include-regex", _kernels(traced), "--kernel-trace", "--output-format", "csv",
+                "-d", str(lst), "--", *runner], job, job.work / "roofline_list.log", RUN_TIMEOUT_S)
+    order = [k for k in kernel_trace(lst) if k in set(traced.globals)]
+    return [re.escape(k) for k in order] or [_kernels(traced)]
+
+
 INLINE_MATCH = 0.9       # share of the decoder's own source lines an object's inline chains must reproduce
 
 
@@ -734,6 +752,16 @@ def roofline(job, mods: list, floor) -> dict:
     if not lib:
         return {"cand": {**man, "error": "this host has no att_decoder path in its op config (hosts.toml)"},
                 "artifacts": []}
+    only = str(job.extra.get("trace_only") or "")
+    if only:
+        try:
+            keep = [g for g in cand.globals if re.search(only, g)]
+        except re.error as e:
+            return {"cand": {**man, "error": f"--trace-only {only!r} is not a regular expression: {e}"}, "artifacts": []}
+        if not keep:
+            return {"cand": {**man, "error": f"--trace-only {only!r} matches none of {', '.join(cand.globals)}"},
+                    "artifacts": []}
+        man["trace_only"] = only
     traced = build(job, src_dir, source, extra=tuple(flags[:1]))
     if not traced.ok:
         return {"cand": {**man, "error": "the traced build failed: " + traced.log[-1500:]}, "artifacts": []}
@@ -748,12 +776,18 @@ def roofline(job, mods: list, floor) -> dict:
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
     pick = ["--kernel-iteration-range", rng] if rng else []
-    cmd = ["rocprofv3", "--att", "--att-library-path", lib, "--att-activity", "10", "--kernel-include-regex",
-           _kernels(traced), *pick, "--kernel-trace", "--output-format", "csv", "-d", str(d), "--",
-           *_runner(job, traced, v, case, how, amount)]
-    err = _run_group(cmd, job, job.work / "roofline.log", RUN_TIMEOUT_S)
+    runner = _runner(job, traced, v, case, how, amount)
+    man["passes"] = passes = roofline_passes(job, traced, runner, d, only)
+    errs = []
+    for n, rx in enumerate(passes):
+        cmd = ["rocprofv3", "--att", "--att-library-path", lib, "--att-activity", "10", "--kernel-include-regex", rx,
+               *pick, "--kernel-trace", "--output-format", "csv", "-d", str(d / f"pass{n}"), "--", *runner]
+        errs.append(_run_group(cmd, job, job.work / f"roofline_{n}.log", RUN_TIMEOUT_S))
+    err = " | ".join(e for e in errs if e)
     grids = kernel_trace(d)
     launched = [k for k in grids if k in set(traced.globals)] or list(traced.globals)
+    if only:                                    # kernels left out on purpose are not "untraced"
+        launched = [k for k in launched if re.search(only, k)]
     man["launches"], man["untraced"] = roofline_launches(d, launched, grids)
     man["kernel_trace"] = grids
     if not man["launches"]:

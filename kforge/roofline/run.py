@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -127,6 +128,8 @@ def build_pages(repo: Path, op: str, cand: Path, out_dir: Path, res: dict) -> li
     (out_dir / "report.json").write_text(json.dumps(reports, indent=1))
     (out_dir / "index.html").write_text(_index(manifest, written, untraced, f"{op} · {case} · {regime}", left_out))
     tag = f"{str(manifest.get('build') or 'unknown')[:16]}-{case}-{regime}" + ("" if target == "cand" else f"-{target}")
+    if manifest.get("trace_only"):        # a capture of some kernels only: never the folder of the full capture
+        tag += "-only-" + re.sub(r"[^A-Za-z0-9_]+", "+", str(manifest["trace_only"])).strip("+")
     dest = Path(repo) / "dev" / op / "roofline" / tag
     dest.mkdir(parents=True, exist_ok=True)
     keep = ["index.html", "report.json", "manifest.json", *(f for _, f in written), *names]

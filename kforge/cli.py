@@ -174,6 +174,8 @@ def _profile_extra(a) -> dict:
         extra["seconds"] = a.seconds
     if getattr(a, "mode", None) == "roofline":
         extra["regime"] = a.regime
+        if getattr(a, "trace_only", ""):
+            extra["trace_only"] = a.trace_only
     return extra
 
 
@@ -322,6 +324,9 @@ def parser() -> argparse.ArgumentParser:
         (("--regime",), {"choices": ("replay", "warm", "first"), "default": "replay",
                          "help": "roofline: which call is traced: a call inside a replayed graph (replay), an eager "
                                  "call after warm-up calls (warm), or the first call of the process (first)"}),
+        (("--trace-only",), {"default": "", "help": "roofline: trace only the kernels whose name matches this regular "
+                                                   "expression; the others still run, untraced (a traced dispatch "
+                                                   "slows the start of the dispatch after it)"}),
         (("--no-gate",), {"action": "store_true", "help": "skip the GPU idle gate (shared GPU: a rough signal only)"}))
     add("sync", cmd_sync, "push the evaluator snapshot to a host, compare evaluator hashes", "host",
         (("--op",), {"action": "append"}))
